@@ -27,8 +27,10 @@ not run in the game yet.
 - **Limited missions.** Mining stations offer 3 missions, builders 4, traders 5, others 3, and deep space
   stations at most 2. An accepted mission is replaced after 2 hours. Delivery missions use up the same
   demand as selling.
-- **Wreck auctions.** About every 2 hours of play, a station auctions a wreck from the salvage missions,
-  modded ones included. Bid in the auction window (`/auction`, also shown when you open an NPC store),
+- **Wreck auctions.** About every 2 hours of play, a station auctions one of about 245 things, modded ones
+  included: wrecks from the salvage missions, damaged ships that stations normally sell, damaged cargo ships and
+  drifting ships, captured drones and pirate ships, or a crate of components. Damage is different every time.
+  Crates never start below the shop price. Bid in the auction window (`/auction`, also shown when you open an NPC store),
   by buying *AUCTION: bid on the wreck* in a store's Buy tab, or with `/auction bid <amount>`. Outbid
   players get their money back. Winners collect at the station with `/auction claim`.
 - **Vrakro, the auction LCD app.** On any LCD, set *Content* to *Apps* and pick *Vrakro wreck auctions*. It shows the

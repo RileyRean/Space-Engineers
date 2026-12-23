@@ -169,8 +169,7 @@ namespace HardEconomy
             bool ending = board.SecondsLeft <= 60;
 
             Write(board.Title, Margin, 88, 1.6f, Bright);
-            Write((board.LargeGrid ? "Large" : "Small") + " grid, " + board.Blocks + " blocks, " + board.PartsPercent + "% of parts left",
-                Margin, 138, 0.85f, Dim);
+            Write(board.Details, Margin, 138, 0.85f, Dim);
 
             Write(board.HighBid == 0 ? "Starting price" : "Highest bid", Margin, 182, 0.85f, Dim);
             Write(AuctionHouse.Money(board.HighBid == 0 ? board.NextBid : board.HighBid), Margin, 202, 2.4f, Hazard);
@@ -189,7 +188,7 @@ namespace HardEconomy
             if (board.StationName != "")
                 Write("Pick up at " + board.StationName + ", " + DistanceTo(board), Margin, 412, 0.85f, Dim);
 
-            Footer(HasWon(board) ? "You won a ship! Middle-click to collect" : winning ? "Middle-click this screen for details" : "Middle-click this screen to bid",
+            Footer(HasWon(board) ? "You won! Middle-click to collect" : winning ? "Middle-click this screen for details" : "Middle-click this screen to bid",
                 HasWon(board));
         }
 
@@ -197,7 +196,7 @@ namespace HardEconomy
         {
             if (board.Enabled)
             {
-                Write("Next wreck in", Margin, 120, 1.2f, Dim);
+                Write("Next auction in", Margin, 120, 1.2f, Dim);
                 Write(Clock(board.SecondsToNext), Margin, 154, 3f, Hazard);
             }
             else
@@ -209,7 +208,7 @@ namespace HardEconomy
                 Write(board.LastSale, Margin, 314, 1.1f, Bright);
             }
             if (HasWon(board))
-                Footer("You won a ship! Middle-click to collect", true);
+                Footer("You won! Middle-click to collect", true);
         }
 
         void Footer(string text, bool important)
@@ -231,7 +230,7 @@ namespace HardEconomy
             }
             else if (board != null)
             {
-                first = board.Enabled ? "Next wreck in " + Clock(board.SecondsToNext) : "Auctions are switched off";
+                first = board.Enabled ? "Next auction in " + Clock(board.SecondsToNext) : "Auctions are switched off";
                 second = board.LastSale;
             }
             Write(first, 136, 3, 0.95f, Bright, TextAlignment.LEFT, width - 144);

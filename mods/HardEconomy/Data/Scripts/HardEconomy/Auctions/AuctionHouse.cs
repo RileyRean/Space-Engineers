@@ -19,6 +19,7 @@ namespace HardEconomy
         {
             public long Player;
             public string Wreck;
+            public int Seed;
             public long StationId;
             public long Paid;
         }
@@ -40,6 +41,7 @@ namespace HardEconomy
         public bool Live { get; private set; }
         public int Lot { get; private set; }
         public string Wreck { get; private set; }
+        public int Seed { get; private set; }          // which damage or contents it has
         public string WreckTitle { get; private set; }
         public long StationId { get; private set; }
         public long StartPrice { get; private set; }
@@ -66,11 +68,12 @@ namespace HardEconomy
             get { return HighBid == 0 ? StartPrice : HighBid + Math.Max(1, HighBid / 20); }
         }
 
-        public void Start(string wreck, string title, long stationId, long startPrice, int seconds, int maxNpcs)
+        public void Start(string wreck, int seed, string title, long stationId, long startPrice, int seconds, int maxNpcs)
         {
             Live = true;
             Lot++;
             Wreck = wreck;
+            Seed = seed;
             WreckTitle = title;
             StationId = stationId;
             StartPrice = Math.Max(1, startPrice);
@@ -94,7 +97,7 @@ namespace HardEconomy
             if (!Live)
                 return "There is no auction right now.";
             if (FindClaim(player) != null)
-                return "Collect the ship you already won first.";
+                return "Collect what you already won first.";
             if (Leader == player)
                 return "You already have the highest bid.";
             if (amount < NextBid)
@@ -152,7 +155,7 @@ namespace HardEconomy
             LastSale = WreckTitle + (HighBid > 0 ? ": " + Money(HighBid) + ", " + LeaderName : ": no bids");
             if (Leader != 0)
             {
-                var claim = new Claim { Player = Leader, Wreck = Wreck, StationId = StationId, Paid = leaderPaid };
+                var claim = new Claim { Player = Leader, Wreck = Wreck, Seed = Seed, StationId = StationId, Paid = leaderPaid };
                 Claims.Add(claim);
                 announce(LeaderName + " wins " + WreckTitle + " for " + Money(HighBid) + ".");
                 onWon(claim);
@@ -185,6 +188,7 @@ namespace HardEconomy
             ini.Set(Section, "Live", Live);
             ini.Set(Section, "Lot", Lot);
             ini.Set(Section, "Wreck", Wreck);
+            ini.Set(Section, "Seed", Seed);
             ini.Set(Section, "WreckTitle", WreckTitle);
             ini.Set(Section, "StationId", StationId);
             ini.Set(Section, "StartPrice", StartPrice);
@@ -208,6 +212,7 @@ namespace HardEconomy
             {
                 ini.Set(Section, "ClaimPlayer" + i, Claims[i].Player);
                 ini.Set(Section, "ClaimWreck" + i, Claims[i].Wreck);
+                ini.Set(Section, "ClaimSeed" + i, Claims[i].Seed);
                 ini.Set(Section, "ClaimStation" + i, Claims[i].StationId);
                 ini.Set(Section, "ClaimPaid" + i, Claims[i].Paid);
             }
@@ -223,6 +228,7 @@ namespace HardEconomy
             Live = ini.Get(Section, "Live").ToBoolean();
             Lot = ini.Get(Section, "Lot").ToInt32();
             Wreck = ini.Get(Section, "Wreck").ToString();
+            Seed = ini.Get(Section, "Seed").ToInt32();
             WreckTitle = ini.Get(Section, "WreckTitle").ToString();
             StationId = ini.Get(Section, "StationId").ToInt64();
             StartPrice = ini.Get(Section, "StartPrice").ToInt64();
@@ -253,6 +259,7 @@ namespace HardEconomy
                 {
                     Player = ini.Get(Section, "ClaimPlayer" + i).ToInt64(),
                     Wreck = ini.Get(Section, "ClaimWreck" + i).ToString(),
+                    Seed = ini.Get(Section, "ClaimSeed" + i).ToInt32(),
                     StationId = ini.Get(Section, "ClaimStation" + i).ToInt64(),
                     Paid = ini.Get(Section, "ClaimPaid" + i).ToInt64()
                 });

@@ -4,90 +4,235 @@ using System.Text;
 using Sandbox.Definitions;
 using Sandbox.Game.Entities;
 using Sandbox.ModAPI;
+using VRage;
 using VRage.Game;
 using VRage.Game.ModAPI;
 using VRage.ModAPI;
+using VRage.ObjectBuilders;
 using VRageMath;
 
 namespace HardEconomy
 {
-    // The ships that salvage missions use as wrecks, what their parts are worth, and how to place one.
-    // Reading them from the mission definitions means wrecks added by other mods are included.
+    // Everything that can come up for auction, what it is worth, and how to place it:
+    // - the wrecks of salvage missions, as they are
+    // - ships that stations sell, cargo ships, drifting ships and drones, which get damaged first
+    // - crates of the components that stations sell
+    // All of it is read from the game's definitions, so things added by other mods are included.
     public class AuctionWrecks
     {
         const double SafeZoneFallback = 100; // metres, when the zone itself cannot be found
         const double SafeZoneMargin = 20;
         const double SteepestSlope = 0.5;    // height difference compared with the wreck's width
+        const int MostBlocks = 1500;         // bigger ships would make the game stutter when they appear
+        const double LargestOnGround = 40;   // radius in metres
+        const float WholeShip = 0.9f;        // average state of the blocks from which a ship counts as undamaged
+        const string Crate = "crate:";
+        const string CrateBlock = "MyObjectBuilder_CargoContainer/LargeBlockSmallContainer";
+        const double CrateVolume = 15;       // cubic metres
+        const double SmallestCrate = 500000, LargestCrate = 2000000; // base value of what is inside
+        const int Recent = 8;                // lots that are not repeated right away
 
+        public enum Kind
+        {
+            MissionWreck,
+            StationShip,
+            DriftingShip,
+            CapturedShip,
+            Crate
+        }
+
+        static readonly string[] KindNames = { "mission wreck", "damaged station ship", "damaged drifting ship", "damaged captured ship", "crate" };
+        static readonly int[] KindShares = { 35, 25, 15, 15, 10 }; // how often each kind comes up, in percent
+
+        // Something that can be auctioned. Its ship file is only read when it is picked, because there are many.
+        public class Source
+        {
+            public string Prefab; // or Crate and the item
+            public Kind Kind;
+            public bool OnGround, InSpace;
+            public bool Unsuitable; // found out after reading it
+        }
+
+        // One particular lot. The same seed always gives the same damage, so the winner gets what was described.
         public class Wreck
         {
             public string Prefab;
             public string Title;
-            public bool Planetary;
+            public Kind Kind;
+            public int Seed;
             public int Blocks;
             public bool LargeGrid;
-            public long PartsValue;  // base value of the parts still in it
+            public long PartsValue;  // base value of the parts still in it, or of the crate and its items
             public int PartsPercent; // compared with the same blocks fully built
             public double Radius;
+            public bool Cockpit;
+            public int Items;        // in a crate
+
+            public string KindName
+            {
+                get { return NameOf(Kind); }
+            }
+
+            public string Details
+            {
+                get
+                {
+                    return Kind == Kind.Crate
+                        ? Items + " pieces, packed in a cargo container"
+                        : (LargeGrid ? "Large" : "Small") + " grid, " + Blocks + " blocks, " + PartsPercent + "% of parts left";
+                }
+            }
         }
 
-        public readonly List<Wreck> All = new List<Wreck>();
-        readonly Dictionary<MyDefinitionId, long> prices = new Dictionary<MyDefinitionId, long>();
-
-        public void Find()
+        public static string NameOf(Kind kind)
         {
+            return KindNames[(int)kind];
+        }
+
+        public readonly List<Source> All = new List<Source>();
+        readonly Dictionary<string, Wreck> examined = new Dictionary<string, Wreck>();
+        readonly Dictionary<MyDefinitionId, long> prices = new Dictionary<MyDefinitionId, long>();
+        readonly List<Source> recent = new List<Source>();
+
+        public void Find(List<MyFactionTypeDefinition> factionTypes)
+        {
+            var seen = new HashSet<string>();
             var groups = new Dictionary<string, MySpawnGroupDefinition>();
             foreach (MySpawnGroupDefinition group in MyDefinitionManager.Static.GetSpawnGroupDefinitions())
                 groups[group.Id.SubtypeName] = group;
 
-            var seen = new HashSet<string>();
             foreach (var pair in MyDefinitionManager.Static.GetContractTypeDefinitions())
             {
                 var salvage = pair.Value as MyContractTypeSalvageDefinition;
                 if (salvage == null || salvage.SpawnGroups == null)
                     continue;
-
                 foreach (string name in salvage.SpawnGroups)
                 {
                     MySpawnGroupDefinition group;
                     if (!groups.TryGetValue(name, out group))
                         continue;
-
                     bool planetary = group.IsPlanetaryEncounter || name.Contains("Planet");
-                    foreach (MySpawnGroupDefinition.SpawnGroupPrefab part in group.Prefabs)
-                    {
-                        if (!seen.Add(part.SubtypeId))
-                            continue;
-                        Wreck wreck = Examine(part.SubtypeId, planetary);
-                        if (wreck != null)
-                            All.Add(wreck);
-                    }
+                    AddGroup(group, Kind.MissionWreck, planetary, !planetary, seen);
+                    groups.Remove(name);
+                }
+            }
+
+            foreach (MyFactionTypeDefinition type in factionTypes)
+            {
+                foreach (string prefab in type.GridsForSale ?? new string[0])
+                    Add(prefab, Kind.StationShip, true, true, seen);
+            }
+
+            foreach (MySpawnGroupDefinition group in groups.Values)
+            {
+                if (group.IsPlanetaryEncounter || group.IsGlobalEncounter)
+                    continue; // bases, and too big
+                AddGroup(group, group.IsCargoShip || group.IsEncounter ? Kind.DriftingShip : Kind.CapturedShip, true, true, seen);
+            }
+
+            foreach (MyFactionTypeDefinition type in factionTypes)
+            {
+                foreach (MyDefinitionId item in type.OffersList ?? new SerializableDefinitionId[0])
+                {
+                    MyComponentDefinition component;
+                    if (!IsSpecial(item.ToString()) && MyDefinitionManager.Static.TryGetDefinition(item, out component))
+                        Add(Crate + item, Kind.Crate, true, true, seen);
                 }
             }
         }
 
-        public Wreck Get(string prefab)
+        void AddGroup(MySpawnGroupDefinition group, Kind kind, bool onGround, bool inSpace, HashSet<string> seen)
         {
-            foreach (Wreck wreck in All)
+            foreach (MySpawnGroupDefinition.SpawnGroupPrefab part in group.Prefabs)
+                Add(part.SubtypeId, kind, onGround, inSpace, seen);
+        }
+
+        void Add(string prefab, Kind kind, bool onGround, bool inSpace, HashSet<string> seen)
+        {
+            if (string.IsNullOrEmpty(prefab) || IsSpecial(prefab) || !seen.Add(prefab))
+                return;
+            foreach (string name in NotShips)
             {
-                if (wreck.Prefab.Equals(prefab, StringComparison.OrdinalIgnoreCase))
-                    return wreck;
+                if (kind != Kind.MissionWreck && kind != Kind.Crate && prefab.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return;
+            }
+            All.Add(new Source { Prefab = prefab, Kind = kind, OnGround = onGround, InSpace = inSpace });
+        }
+
+        // Far too valuable or special to hand out.
+        static bool IsSpecial(string name)
+        {
+            return name.Contains("Prototech") || name.Contains("SafeZone") || name.Contains("ZoneChip");
+        }
+
+        // These have thrusters, but nobody would call them ships.
+        static readonly string[] NotShips =
+        {
+            "station", "Minefield", "Seeker Mine", "Homing beacon", "Weapon_Platform", "EMPMissile", "LateralMissile", "BumbleMissile", "DS_MilitaryMissile", "DS_Military_Missile"
+        };
+
+        // A seed of 0 means as it is. Auctions from before seeds existed have 0 as well.
+        public Wreck Get(string prefab, int seed)
+        {
+            foreach (Source source in All)
+            {
+                if (source.Prefab.Equals(prefab, StringComparison.OrdinalIgnoreCase))
+                    return Get(source, seed);
             }
             return null;
         }
 
+        Wreck Get(Source source, int seed)
+        {
+            string key = source.Prefab + "/" + seed;
+            Wreck wreck;
+            if (!examined.TryGetValue(key, out wreck))
+                examined[key] = wreck = source.Kind == Kind.Crate ? Pack(source, seed) : Examine(source, seed);
+            return wreck;
+        }
+
+        // Picks the kind first, so the many crates and ships of one kind do not crowd out the others.
         public Wreck Pick(IMyFactionStation station, Random random)
         {
-            bool planetary = IsOnGround(station);
-            var fitting = new List<Wreck>();
-            foreach (Wreck wreck in All)
+            bool ground = IsOnGround(station);
+            while (true)
             {
-                if (wreck.Planetary == planetary)
-                    fitting.Add(wreck);
+                int roll = random.Next(100), kind = 0;
+                while (kind < KindShares.Length - 1 && roll >= KindShares[kind])
+                    roll -= KindShares[kind++];
+
+                List<Source> fitting = All.FindAll(s => !s.Unsuitable && (ground ? s.OnGround : s.InSpace) && !recent.Contains(s));
+                if (fitting.Count == 0 && recent.Count > 0)
+                {
+                    recent.Clear();
+                    continue;
+                }
+                if (fitting.Count == 0)
+                    return null;
+                List<Source> ofKind = fitting.FindAll(s => s.Kind == (Kind)kind);
+                if (ofKind.Count == 0)
+                    ofKind = fitting;
+
+                Source source = ofKind[random.Next(ofKind.Count)];
+                Wreck wreck = Test(source, random);
+                if (wreck == null)
+                    source.Unsuitable = true; // a building, too big or not in the game any more
+                else if (ground ? source.OnGround : source.InSpace)
+                {
+                    recent.Add(source);
+                    if (recent.Count > Recent)
+                        recent.RemoveAt(0);
+                    return wreck;
+                }
+                // Otherwise it turned out not to work here, such as a rover in space.
+                // Every round removes or restricts something, so this ends.
             }
-            if (fitting.Count == 0)
-                fitting = All;
-            return fitting.Count == 0 ? null : fitting[random.Next(fitting.Count)];
+        }
+
+        // A lot with fresh damage or contents, or null when this cannot be auctioned.
+        public Wreck Test(Source source, Random random)
+        {
+            return Get(source, source.Kind == Kind.MissionWreck ? 0 : random.Next(1, int.MaxValue));
         }
 
         static bool IsOnGround(IMyFactionStation station)
@@ -95,38 +240,39 @@ namespace HardEconomy
             return station.Type == MyStationTypeEnum.Outpost;
         }
 
-        // ---------------------------------------------------------------- what a wreck is worth
+        // ---------------------------------------------------------------- what a lot is worth
 
-        Wreck Examine(string prefab, bool planetary)
+        Wreck Examine(Source source, int seed)
         {
-            MyPrefabDefinition definition = MyDefinitionManager.Static.GetPrefabDefinition(prefab);
-            if (definition == null || definition.CubeGrids == null || definition.CubeGrids.Length == 0)
+            MyObjectBuilder_CubeGrid[] grids = GridsOf(source.Prefab, seed);
+            if (grids == null)
                 return null;
 
-            var wreck = new Wreck { Prefab = prefab, Planetary = planetary };
+            var wreck = new Wreck { Prefab = source.Prefab, Kind = source.Kind, Seed = seed };
             double value = 0, fullValue = 0;
-            bool isShip = false;
+            bool gyro = false, wheels = false, thrust = false, air = false, space = false;
 
-            foreach (MyObjectBuilder_CubeGrid grid in definition.CubeGrids)
+            foreach (MyObjectBuilder_CubeGrid grid in grids)
             {
+                // Mission wrecks are always static. Anything else that is static is a station.
+                if (source.Kind != Kind.MissionWreck && grid.IsStatic)
+                    return null;
+
                 float cell = grid.GridSizeEnum == MyCubeSize.Large ? 2.5f : 0.5f;
                 wreck.LargeGrid |= grid.GridSizeEnum == MyCubeSize.Large;
-                Vector3 low = new Vector3(float.MaxValue), high = new Vector3(float.MinValue);
 
                 foreach (MyObjectBuilder_CubeBlock block in grid.CubeBlocks)
                 {
-                    // Far too valuable or special to hand out.
                     MyDefinitionId id = block.GetId();
                     string name = id.ToString();
-                    if (name.Contains("Prototech") || name.Contains("SafeZone"))
+                    if (IsSpecial(name))
                         return null;
-                    // Some missions use wrecked buildings. Only things that could fly or drive are auctioned.
-                    isShip |= name.Contains("Thrust") || name.Contains("Gyro") || name.Contains("Suspension");
-
-                    Vector3I cellPosition = block.Min;
-                    Vector3 position = (Vector3)cellPosition * cell;
-                    low = Vector3.Min(low, position);
-                    high = Vector3.Max(high, position);
+                    gyro |= name.Contains("Gyro");
+                    wheels |= name.Contains("Suspension");
+                    wreck.Cockpit |= name.Contains("Cockpit");
+                    thrust |= name.Contains("Thrust");
+                    air |= name.Contains("Thrust") && (name.Contains("Atmospheric") || name.Contains("Hydrogen"));
+                    space |= name.Contains("Thrust") && !name.Contains("Atmospheric");
 
                     MyCubeBlockDefinition type = MyDefinitionManager.Static.GetCubeBlockDefinition(id);
                     if (type == null)
@@ -135,17 +281,138 @@ namespace HardEconomy
                     AddParts(type, block.BuildPercent, ref value, ref fullValue);
                 }
 
-                if (grid.CubeBlocks.Count > 0)
+                Vector3 low, high;
+                if (Extent(grid, out low, out high))
                     wreck.Radius = Math.Max(wreck.Radius, (high - low).Length() / 2 + cell * 2);
             }
 
-            if (!isShip || value < 1)
+            // Buildings are not auctioned. Some mission wrecks only have a gyroscope left to tell them apart.
+            bool isShip = thrust || wheels || (gyro && source.Kind == Kind.MissionWreck);
+            if (!isShip || value < 1 || (source.Kind != Kind.MissionWreck && wreck.Blocks > MostBlocks))
                 return null;
+            // Several grids are only certain to belong together when they are wheels.
+            if (source.Kind != Kind.MissionWreck && grids.Length > 1 && !wheels)
+                return null;
+            if (source.Kind != Kind.MissionWreck)
+            {
+                source.InSpace = space;
+                source.OnGround = (air || wheels) && wreck.Radius <= LargestOnGround; // the winner must find flat ground for it
+                if (!source.InSpace && !source.OnGround)
+                    return null;
+            }
 
             wreck.PartsValue = (long)value;
             wreck.PartsPercent = (int)Math.Round(100 * value / fullValue);
-            wreck.Title = TitleOf(prefab);
+            wreck.Title = TitleOf(source.Prefab);
             return wreck;
+        }
+
+        // The corners of a grid around its own origin, in metres.
+        static bool Extent(MyObjectBuilder_CubeGrid grid, out Vector3 low, out Vector3 high)
+        {
+            float cell = grid.GridSizeEnum == MyCubeSize.Large ? 2.5f : 0.5f;
+            low = new Vector3(float.MaxValue);
+            high = new Vector3(float.MinValue);
+            foreach (MyObjectBuilder_CubeBlock block in grid.CubeBlocks)
+            {
+                Vector3I cellPosition = block.Min;
+                Vector3 position = (Vector3)cellPosition * cell;
+                low = Vector3.Min(low, position);
+                high = Vector3.Max(high, position);
+            }
+            return grid.CubeBlocks.Count > 0;
+        }
+
+        // The ship as the game describes it, or a damaged copy.
+        static MyObjectBuilder_CubeGrid[] GridsOf(string prefab, int seed)
+        {
+            MyPrefabDefinition definition = MyDefinitionManager.Static.GetPrefabDefinition(prefab);
+            if (definition == null || definition.CubeGrids == null || definition.CubeGrids.Length == 0)
+                return null;
+            if (seed == 0)
+                return definition.CubeGrids;
+
+            var grids = new MyObjectBuilder_CubeGrid[definition.CubeGrids.Length];
+            for (int i = 0; i < grids.Length; i++)
+                grids[i] = (MyObjectBuilder_CubeGrid)definition.CubeGrids[i].Clone();
+            Damage(grids, new Random(seed));
+            return grids;
+        }
+
+        // One to three hits take parts out of the blocks around them, and everything else is a little worn.
+        // No block is removed completely, because the ship could fall apart.
+        static void Damage(MyObjectBuilder_CubeGrid[] grids, Random random)
+        {
+            double state = 0;
+            int blocks = 0;
+            foreach (MyObjectBuilder_CubeGrid grid in grids)
+            {
+                foreach (MyObjectBuilder_CubeBlock block in grid.CubeBlocks)
+                {
+                    state += block.BuildPercent;
+                    blocks++;
+                }
+            }
+            if (blocks == 0 || state / blocks < WholeShip)
+                return; // a wreck already
+
+            foreach (MyObjectBuilder_CubeGrid grid in grids)
+            {
+                Vector3 low, high;
+                if (!Extent(grid, out low, out high))
+                    continue;
+                float cell = grid.GridSizeEnum == MyCubeSize.Large ? 2.5f : 0.5f;
+                double reach = Math.Max(cell * 2, (high - low).Length() * 0.35);
+
+                var hits = new Vector3[random.Next(1, 4)];
+                for (int i = 0; i < hits.Length; i++)
+                    hits[i] = PositionOf(grid.CubeBlocks[random.Next(grid.CubeBlocks.Count)], cell);
+
+                foreach (MyObjectBuilder_CubeBlock block in grid.CubeBlocks)
+                {
+                    double built = 1 - random.NextDouble() * 0.3;
+                    foreach (Vector3 hit in hits)
+                        built -= Math.Max(0, 1 - (PositionOf(block, cell) - hit).Length() / reach);
+                    block.BuildPercent = Math.Min(block.BuildPercent, (float)Math.Max(0.1, built));
+                    block.IntegrityPercent = Math.Min(block.IntegrityPercent, block.BuildPercent);
+                }
+            }
+        }
+
+        static Vector3 PositionOf(MyObjectBuilder_CubeBlock block, float cell)
+        {
+            Vector3I position = block.Min;
+            return (Vector3)position * cell;
+        }
+
+        Wreck Pack(Source source, int seed)
+        {
+            MyDefinitionId id = MyDefinitionId.Parse(source.Prefab.Substring(Crate.Length));
+            MyPhysicalItemDefinition item;
+            MyCubeBlockDefinition container = MyDefinitionManager.Static.GetCubeBlockDefinition(MyDefinitionId.Parse(CrateBlock));
+            long price = PriceOf(id);
+            if (container == null || price <= 0 || !MyDefinitionManager.Static.TryGetDefinition(id, out item))
+                return null;
+
+            double wanted = SmallestCrate + new Random(seed).NextDouble() * (LargestCrate - SmallestCrate);
+            double room = item.Volume > 0 ? CrateVolume / item.Volume : double.MaxValue;
+            int amount = (int)Math.Max(1, Math.Min(wanted / price, room));
+
+            double value = 0, fullValue = 0;
+            AddParts(container, 1, ref value, ref fullValue);
+            return new Wreck
+            {
+                Prefab = source.Prefab,
+                Kind = Kind.Crate,
+                Seed = seed,
+                Title = "Crate of " + item.DisplayNameText,
+                Items = amount,
+                LargeGrid = true,
+                Blocks = 1,
+                PartsPercent = 100,
+                PartsValue = (long)value + amount * price,
+                Radius = 5
+            };
         }
 
         // Parts go into a block in a fixed order, so a half built block only holds the first ones.
@@ -210,10 +477,24 @@ namespace HardEconomy
             return prices[id] = (long)Math.Round(cost / made);
         }
 
-        // "Salvage_Space_RookGunship" becomes "Rook Gunship".
-        static string TitleOf(string prefab)
+        static readonly string[] NotInTitles = { "Salvage_", "Space_", "Planetary_", "Eco_", "Ship_", "Rover_", "Pirate_", "Encounter_", "Encounter ", "Bounty_", "DoM_" };
+
+        // "Salvage_Space_RookGunship" and "Eco_Ship_RookGunship" become "Rook Gunship".
+        public static string TitleOf(string prefab)
         {
-            string name = prefab.Replace("Salvage_", "").Replace("Space_", "").Replace("Planetary_", "").Replace('_', ' ');
+            if (prefab.StartsWith(Crate))
+                return prefab.Substring(prefab.IndexOf('/') + 1);
+            string name = prefab;
+            foreach (string part in NotInTitles)
+                name = name.Replace(part, "");
+            // The game numbers many of its ships, such as "C32_" or "RE06_".
+            int code = name.IndexOf('_');
+            bool isCode = code > 0 && code <= 4;
+            for (int i = 0; i < code && isCode; i++)
+                isCode = char.IsUpper(name[i]) || char.IsDigit(name[i]);
+            if (isCode)
+                name = name.Substring(code + 1);
+            name = name.Replace('_', ' ').Trim();
             var title = new StringBuilder();
             for (int i = 0; i < name.Length; i++)
             {
@@ -259,6 +540,18 @@ namespace HardEconomy
             Vector3D start = planet == null ? spot : spot + up * (wreck.Radius + 30);
             Vector3D forward = Vector3D.CalculatePerpendicularVector(up);
             var grids = new List<IMyCubeGrid>();
+            if (wreck.Kind != Kind.MissionWreck)
+            {
+                Create(wreck, start, forward, up, owner.IdentityId, grids);
+                if (grids.Count == 0)
+                    return "The ship could not be placed. Please try again.";
+                Prepare(grids, owner.IdentityId, planet != null, spot, up);
+                if (wreck.Kind == Kind.Crate)
+                    Fill(grids[0], wreck);
+                done(spot);
+                return null;
+            }
+
             MyAPIGateway.PrefabManager.SpawnPrefab(grids, wreck.Prefab, start, (Vector3)forward, (Vector3)up,
                 Vector3.Zero, Vector3.Zero, null, SpawningOptions.SetAuthorship, owner.IdentityId, false,
                 () => MyAPIGateway.Utilities.InvokeOnGameThread(() =>
@@ -272,6 +565,73 @@ namespace HardEconomy
                     done(spot);
                 }));
             return null;
+        }
+
+        // Builds a damaged ship or a crate. The game's own prefab spawner cannot do that.
+        static void Create(Wreck wreck, Vector3D position, Vector3D forward, Vector3D up, long owner, List<IMyCubeGrid> created)
+        {
+            MyObjectBuilder_CubeGrid[] grids = wreck.Kind == Kind.Crate ? CrateGrid() : GridsOf(wreck.Prefab, wreck.Seed);
+            if (grids == null)
+                return;
+
+            MyObjectBuilder_CubeGrid main = grids[0];
+            foreach (MyObjectBuilder_CubeGrid grid in grids)
+            {
+                if (grid.CubeBlocks.Count > main.CubeBlocks.Count)
+                    main = grid;
+            }
+
+            // The middle of the main grid goes to the position, upright. Wheels and other attached grids keep their place next to it.
+            Vector3 low, high;
+            Extent(main, out low, out high);
+            MatrixD target = MatrixD.CreateWorld(position, forward, up);
+            target.Translation = position - Vector3D.TransformNormal((Vector3D)(low + high) * 0.5, target);
+            MatrixD move = MatrixD.Invert(MatrixOf(main)) * target;
+
+            MyAPIGateway.Entities.RemapObjectBuilderCollection(grids);
+            foreach (MyObjectBuilder_CubeGrid grid in grids)
+            {
+                grid.PositionAndOrientation = new MyPositionAndOrientation(MatrixOf(grid) * move);
+                grid.PersistentFlags |= MyPersistentEntityFlags2.InScene;
+                foreach (MyObjectBuilder_CubeBlock block in grid.CubeBlocks)
+                {
+                    block.Owner = block.BuiltBy = owner;
+                    block.ShareMode = MyOwnershipShareModeEnum.Faction;
+                }
+            }
+            foreach (MyObjectBuilder_CubeGrid grid in grids)
+            {
+                var entity = MyAPIGateway.Entities.CreateFromObjectBuilderAndAdd(grid) as IMyCubeGrid;
+                if (entity != null)
+                    created.Add(entity);
+            }
+        }
+
+        static MatrixD MatrixOf(MyObjectBuilder_CubeGrid grid)
+        {
+            return grid.PositionAndOrientation.HasValue ? grid.PositionAndOrientation.Value.GetMatrix() : MatrixD.Identity;
+        }
+
+        static MyObjectBuilder_CubeGrid[] CrateGrid()
+        {
+            var grid = new MyObjectBuilder_CubeGrid
+            {
+                GridSizeEnum = MyCubeSize.Large,
+                PersistentFlags = MyPersistentEntityFlags2.CastShadows | MyPersistentEntityFlags2.InScene,
+                DisplayName = "Auction crate"
+            };
+            grid.CubeBlocks.Add((MyObjectBuilder_CubeBlock)MyObjectBuilderSerializer.CreateNewObject((SerializableDefinitionId)MyDefinitionId.Parse(CrateBlock)));
+            return new[] { grid };
+        }
+
+        static void Fill(IMyCubeGrid grid, Wreck wreck)
+        {
+            var id = (SerializableDefinitionId)MyDefinitionId.Parse(wreck.Prefab.Substring(Crate.Length));
+            var item = (MyObjectBuilder_PhysicalObject)MyObjectBuilderSerializer.CreateNewObject(id);
+            var blocks = new List<IMySlimBlock>();
+            grid.GetBlocks(blocks, b => b.FatBlock != null && b.FatBlock.HasInventory);
+            if (blocks.Count > 0)
+                blocks[0].FatBlock.GetInventory(0).AddItems(wreck.Items, item);
         }
 
         static void Prepare(List<IMyCubeGrid> grids, long owner, bool onGround, Vector3D spot, Vector3D up)
