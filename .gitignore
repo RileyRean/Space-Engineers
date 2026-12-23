@@ -1,0 +1,14 @@
+# Build output and editor files
+bin/
+obj/
+.vs/
+.vscode/
+.idea/
+*.user
+
+# Compiled script cache written by the game
+*.sbmcache
+*.sbcB5
+
+# MDK2 per-machine settings (game paths)
+*.mdk.local.ini

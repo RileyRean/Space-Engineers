@@ -1,0 +1,7 @@
+* text=auto
+*.cs text eol=lf
+*.ps1 text eol=crlf
+*.dds binary
+*.mwm binary
+*.png binary
+*.wav binary
