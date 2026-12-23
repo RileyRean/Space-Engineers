@@ -27,6 +27,12 @@ The rest compiles against the real game files and passes tests with stand-in gam
   15%, 35% and 60% more once a quarter, half and three quarters are sold. Stock comes back as slowly as demand, hydrogen
   and oxygen in 6 hours, and a sold ship after 24 hours. A station restock does not refill it. A little hydrogen and
   oxygen is always back within ten minutes, so nobody gets stranded.
+- **Prices follow the total trade.** The more of an item players bought at all stations together, the more it costs at
+  every station: up to 50% more once half of it is gone, on top of the local prices above, and up to 10% for hydrogen and
+  oxygen. The more players sold, the less every station pays, down to 30% less. One station alone moves prices only a
+  little. It fades as stock and demand come back, and how fast they come back does not change. Ships are not affected.
+- **Slower store updates.** New listings and missions appear every 30 minutes instead of 10. The mod changes the world's own
+  setting, so it stays at 30 if you remove the mod. `StoreUpdateMinutes=0` leaves the world's setting alone.
 - **More to sell.** Mining stations also buy iron, nickel, silicon and ice. Builder stations also buy
   iron, nickel, silicon and cobalt ingots. Ingots pay 25% more than the ore they came from.
 - **Limited missions.** Mining stations offer 3 missions, builders 4, traders 5, others 3, and deep space

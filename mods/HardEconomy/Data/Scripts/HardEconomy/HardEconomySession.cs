@@ -85,6 +85,10 @@ namespace HardEconomy
 
             LoadConfig();
 
+            // The game reads this after LoadData. It is saved with the world and sent to joining players.
+            if (settings.StoreUpdateMinutes > 0)
+                MyAPIGateway.Session.SessionSettings.EconomyTickInSeconds = settings.StoreUpdateMinutes * 60;
+
             values = new ItemValues(settings.IngotBonus);
 
             int factions = ScaleStations();

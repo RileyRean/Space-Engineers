@@ -23,7 +23,9 @@ namespace HardEconomy
         readonly MissionBoard missions;
         readonly List<StationMarket.Station> queue = new List<StationMarket.Station>();
 
-        int ticks, next;
+        const int TotalTradeSeconds = 60;
+
+        int ticks, next, rounds;
         int recoveryTicks;
         readonly string missionPay;
 
@@ -73,6 +75,10 @@ namespace HardEconomy
                 market.Check(queue[next]);
                 missions.Check(queue[next]);
             }
+
+            // Only after a full round, because every station must have been looked at once.
+            if (ticks % TicksPerSecond == TicksPerSecond - 1 && rounds++ % TotalTradeSeconds == 0)
+                market.UpdateTotalTrade();
 
             if (market.SaveNow)
             {

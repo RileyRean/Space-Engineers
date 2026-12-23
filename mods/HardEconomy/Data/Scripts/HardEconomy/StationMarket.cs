@@ -38,6 +38,7 @@ namespace HardEconomy
             public int SetAmount;    // what we last wrote into the listing
             public int SetPrice;
             public bool FirstLook = true;
+            public bool Listed;      // seen in the store since the last UpdateTotalTrade
             public bool Loaded;      // came from the save
             public long ListingId;
             public IMyStoreItem Watched;
@@ -84,6 +85,20 @@ namespace HardEconomy
         readonly Dictionary<long, Station> stations = new Dictionary<long, Station>();
         readonly List<IMyStoreItem> listings = new List<IMyStoreItem>();
         readonly List<long> soldShips = new List<long>();
+
+        // Counted as extra stations that nobody trades with, so one station alone cannot move prices all the way.
+        const double UntouchedStations = 3;
+
+        struct Total
+        {
+            public double Max, Used;
+            public int Stations;
+        }
+
+        // What to multiply the price by at every station. Items that are not in here did not change.
+        readonly Dictionary<MyDefinitionId, double> offerFactors = new Dictionary<MyDefinitionId, double>(MyDefinitionId.Comparer);
+        readonly Dictionary<MyDefinitionId, double> orderFactors = new Dictionary<MyDefinitionId, double>(MyDefinitionId.Comparer);
+        readonly Dictionary<MyDefinitionId, Total> totals = new Dictionary<MyDefinitionId, Total>(MyDefinitionId.Comparer);
 
         // A new ship price must reach the save at once, or it would be raised again after a reload.
         public bool SaveNow;
@@ -296,7 +311,7 @@ namespace HardEconomy
             if (entry.Step < 4)
             {
                 amount = (int)Math.Ceiling(entry.Max * (entry.Step + 1) / 4 - entry.Used - 0.001);
-                price = (int)Math.Round(entry.FullPrice * (double)settings.StepPrices[entry.Step]);
+                price = (int)Math.Round(entry.FullPrice * (double)settings.StepPrices[entry.Step] * TotalTradeFactor(id, false));
             }
             Apply(station, entry, listing, Math.Max(0, amount), Math.Max(1, price));
         }
@@ -338,7 +353,7 @@ namespace HardEconomy
 
             UpdateStep(entry);
             Apply(station, entry, listing, Math.Max(0, (int)(entry.Max - entry.Used + 0.001)),
-                ToPrice(entry.FullPrice * (double)settings.StockPrices[Math.Min(entry.Step, 3)]));
+                ToPrice(entry.FullPrice * (double)settings.StockPrices[Math.Min(entry.Step, 3)] * TotalTradeFactor(id, true)));
         }
 
         double FullStock(Station station, Entry entry, IMyStoreItem listing, bool scarce)
@@ -365,6 +380,7 @@ namespace HardEconomy
         // Works out what happened to the listing since the last look.
         void Observe(Station station, Entry entry, IMyStoreItem listing)
         {
+            entry.Listed = true;
             Watch(entry, listing);
 
             // Only needed if the game does not report sales, which salesByEvent proves it does.
@@ -451,6 +467,63 @@ namespace HardEconomy
                 + " a station, listed at " + entry.SetPrice + " each, " + how;
             entry.Used = Math.Min(entry.Max, entry.Used + amount);
             entry.SetAmount = Math.Max(0, entry.SetAmount - amount);
+        }
+
+        // ---------------------------------------------------------------- total trade
+
+        // The final price at a station is: its full price x the price of the current quarter x this.
+        public double TotalTradeFactor(MyDefinitionId id, bool isOffer)
+        {
+            double factor;
+            return (isOffer ? offerFactors : orderFactors).TryGetValue(id, out factor) ? factor : 1;
+        }
+
+        // How much of each item players bought from and sold to all stations together.
+        public void UpdateTotalTrade()
+        {
+            UpdateFactors(true, offerFactors);
+            UpdateFactors(false, orderFactors);
+        }
+
+        void UpdateFactors(bool offers, Dictionary<MyDefinitionId, double> factors)
+        {
+            totals.Clear();
+            foreach (Station station in stations.Values)
+            {
+                foreach (Entry entry in (offers ? station.Offers : station.Orders).Values)
+                {
+                    // Stations stop trading an item now and then. Their untouched stock does not count.
+                    if (entry.Max > 0 && (entry.Listed || entry.Used > 0))
+                    {
+                        Total total;
+                        totals.TryGetValue(entry.Item, out total);
+                        total.Max += entry.Max;
+                        total.Used += entry.Used;
+                        total.Stations++;
+                        totals[entry.Item] = total;
+                    }
+                    entry.Listed = false;
+                }
+            }
+
+            factors.Clear();
+            foreach (var pair in totals)
+            {
+                Total total = pair.Value;
+                if (total.Used <= 0)
+                    continue;
+                double used = total.Used / (total.Max * (1 + UntouchedStations / total.Stations));
+                double effect = Math.Min(1, used / settings.FullEffectAt);
+                double most = !offers ? -settings.PriceDrop : IsGas(pair.Key) ? settings.GasPriceRise : settings.PriceRise;
+                factors[pair.Key] = 1 + most * effect;
+            }
+        }
+
+        void AppendTotalTrade(StringBuilder text, MyDefinitionId id, bool isOffer)
+        {
+            int percent = (int)Math.Round(100 * (TotalTradeFactor(id, isOffer) - 1));
+            if (percent != 0)
+                text.Append(", ").Append(percent > 0 ? "+" : "").Append(percent).Append("% from trade at all stations");
         }
 
         // ---------------------------------------------------------------- amounts and prices
@@ -603,6 +676,7 @@ namespace HardEconomy
                 {
                     text.Append(", ").Append((int)Math.Round(100 * entry.Used / entry.Max)).Append("% of ")
                         .Append((long)entry.Max).Append(" used");
+                    AppendTotalTrade(text, id, false);
                 }
             }
             return text.ToString();
@@ -643,6 +717,7 @@ namespace HardEconomy
                 {
                     text.Append(", ").Append((int)Math.Round(100 * entry.Used / entry.Max)).Append("% of ")
                         .Append((long)entry.Max).Append(" sold");
+                    AppendTotalTrade(text, id, true);
                 }
             }
             return text.ToString();
@@ -672,7 +747,7 @@ namespace HardEconomy
 
         // ---------------------------------------------------------------- saving
 
-        // One line per station that offers fewer missions, and one per item with used up demand.
+        // One line per station that offers fewer missions, and one per item with used up demand or a changed price.
         public void Save(StringBuilder text)
         {
             foreach (var pair in stations)
@@ -691,7 +766,8 @@ namespace HardEconomy
         {
             foreach (Entry entry in entries.Values)
             {
-                if (entry.Used <= 0)
+                // A price moved by the total trade must not be taken for the full price after a reload.
+                if (entry.Used <= 0 && entry.SetPrice == entry.FullPrice)
                     continue;
                 text.Append(entry.IsOffer ? "S;" : "B;").Append(station).Append(';').Append(entry.Item.ToString())
                     .Append(';').Append(Text(entry.Used)).Append(';').Append(entry.Step).Append(';').Append(entry.FullPrice)
@@ -741,8 +817,8 @@ namespace HardEconomy
                 entry.SetAmount = amount;
                 entry.SetPrice = price;
                 entry.Loaded = true;
-                if (!entry.IsOffer) // stock is worked out at the first look
-                    entry.Max = FullDemand(item, amount);
+                // Stock is worked out again at the first look, except for items whose mod gives no maximum.
+                entry.Max = entry.IsOffer ? used + amount : FullDemand(item, amount);
                 Station station = GetOrAdd(id);
                 (entry.IsOffer ? station.Offers : station.Orders)[item] = entry;
             }

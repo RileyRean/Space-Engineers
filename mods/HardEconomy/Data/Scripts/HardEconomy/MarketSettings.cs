@@ -12,6 +12,7 @@ namespace HardEconomy
     {
         const string Stations = "Stations";
         const string Stock = "Stock";
+        const string TotalTrade = "TotalTrade";
         const string Demand = "Demand";
         const string Recovery = "RecoveryHours";
         const string Plentiful = "Plentiful";
@@ -43,6 +44,15 @@ namespace HardEconomy
 
         // Price of what is left after each quarter of the stock is sold, compared with the full stock.
         public readonly float[] StockPrices = { 1f, 1.15f, 1.35f, 1.6f };
+
+        // How far the total trade at all stations moves prices, on top of the quarters above.
+        public float PriceRise = 0.5f;
+        public float GasPriceRise = 0.1f;
+        public float PriceDrop = 0.3f;
+        public float FullEffectAt = 0.5f;
+
+        // Minutes between the game's own store updates, 0 = leave the world's setting alone.
+        public int StoreUpdateMinutes = 30;
 
         public bool LimitMissions = true;
         public bool DeliveriesUseDemand = true;
@@ -203,6 +213,15 @@ namespace HardEconomy
             for (int i = 1; i < StockPrices.Length; i++)
                 StockPrices[i] = Number(ini, Stock, "PriceOfQuarter" + (i + 1), StockPrices[i], 1f, 100f);
 
+            PriceRise = Number(ini, TotalTrade, "PriceRise", PriceRise, 0f, 10f);
+            GasPriceRise = Number(ini, TotalTrade, "GasPriceRise", GasPriceRise, 0f, 10f);
+            PriceDrop = Number(ini, TotalTrade, "PriceDrop", PriceDrop, 0f, 0.9f);
+            FullEffectAt = Number(ini, TotalTrade, "FullEffectAt", FullEffectAt, 0.01f, 1f);
+
+            // The game allows 5 to 60 minutes.
+            StoreUpdateMinutes = ini.Get(Stations, "StoreUpdateMinutes").ToInt32(StoreUpdateMinutes);
+            StoreUpdateMinutes = StoreUpdateMinutes <= 0 ? 0 : Math.Max(5, Math.Min(60, StoreUpdateMinutes));
+
             LimitMissions = ini.Get(Missions, "LimitMissions").ToBoolean(LimitMissions);
             DeliveriesUseDemand = ini.Get(Missions, "DeliveriesUseDemand").ToBoolean(DeliveriesUseDemand);
             SlotReturnHours = Number(ini, Missions, "SlotReturnHours", SlotReturnHours, 0.1f, 10000f);
@@ -243,6 +262,10 @@ namespace HardEconomy
             Set(ini, Stations, "DefaultRecoveryHours", DefaultRecoveryHours,
                 "Hours until used up demand and stock are back, for everything not listed in [RecoveryHours].\nOnly counts while the world is running.");
 
+            Set(ini, Stations, "StoreUpdateMinutes", StoreUpdateMinutes,
+                "Minutes between store updates, when new listings and missions appear. 5 to 60, the normal game uses 10.\n"
+                + "This changes the world's own setting. 0 = leave that alone.");
+
             Set(ini, Stock, "LimitedStock", LimitedStock,
                 "Everything stations sell runs out and comes back slowly: items, gas and ships, also from mods.\n"
                 + "Items take as long as in [RecoveryHours] and DefaultRecoveryHours. false = normal game.");
@@ -256,6 +279,16 @@ namespace HardEconomy
             Set(ini, Stock, "GasReserve", GasReserve,
                 "This part of the hydrogen and oxygen is always back within ten minutes, so nobody gets stranded.");
             Set(ini, Stock, "ShipRecoveryHours", ShipRecoveryHours, "Hours until a sold ship is for sale again. Shipyards have their own file.");
+
+            Set(ini, TotalTrade, "PriceRise", PriceRise,
+                "The more of an item players bought at all stations together, the more it costs at every station.\n"
+                + "0.5 = at most 50% more, on top of the prices in [Stock]. 0 = off. Fades as the stock comes back.");
+            Set(ini, TotalTrade, "GasPriceRise", GasPriceRise, "The same for hydrogen and oxygen.");
+            Set(ini, TotalTrade, "PriceDrop", PriceDrop,
+                "The more of an item players sold to all stations together, the less every station pays.\n"
+                + "0.3 = at most 30% less. 0 = off. Fades as the demand comes back.");
+            Set(ini, TotalTrade, "FullEffectAt", FullEffectAt,
+                "Prices have moved all the way once this part of the stock or demand of all stations is used up. 0.5 = half.");
 
             Set(ini, Missions, "LimitMissions", LimitMissions, "Limits how many missions a station offers. false = normal game.");
             foreach (var pair in MissionSlots)
