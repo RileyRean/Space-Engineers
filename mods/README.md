@@ -13,4 +13,8 @@ mods/<ModName>/
 
 Only add the folders a mod needs. For testing, copy the mod folder to `%APPDATA%\SpaceEngineers\Mods`.
 
-No mods yet.
+## Mods
+
+| Mod | What it does | Status |
+|---|---|---|
+| [HardEconomy](HardEconomy/) | Makes NPC stations charge more and pay less, modded items included, and cuts mission payouts | Simulator only |
