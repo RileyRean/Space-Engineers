@@ -21,9 +21,9 @@ namespace HardEconomy
         const string ChatCommand = "/hardeconomy";
 
         // Defaults, used until the world has its own config file.
-        float BuyPriceMultiplier = 2.7f;
-        float SellPercentOfBuyPrice = 10f;
-        float MissionPayMultiplier = 0.46f;
+        float BuyPriceMultiplier = 2.5f;
+        float SellPriceMultiplier = 0.5f;
+        float MissionPayMultiplier = 0.5f;
 
         // Definitions outlive the world, so every change is recorded and reverted on unload.
         readonly List<Action> undo = new List<Action>();
@@ -41,8 +41,8 @@ namespace HardEconomy
             int contracts = ScaleMissions();
 
             summary = string.Format(
-                "You pay x{0}, stations pay {1}% of their selling price, missions pay x{2}. Changed {3} faction types and {4} mission types.",
-                BuyPriceMultiplier, SellPercentOfBuyPrice, MissionPayMultiplier, factions, contracts);
+                "Buying costs x{0}, selling pays x{1}, missions pay x{2}. Changed {3} faction types and {4} mission types.",
+                BuyPriceMultiplier, SellPriceMultiplier, MissionPayMultiplier, factions, contracts);
             Log(summary);
 
             if (factions == 0 || contracts == 0)
@@ -106,17 +106,13 @@ namespace HardEconomy
             def.OfferPriceStartingMultiplier = offerStart * BuyPriceMultiplier;
             def.OfferPriceBellowMinimumMultiplier = offerFloor * BuyPriceMultiplier;
 
-            if (orderStart <= 0f)
-                return;
-
-            float newOrderStart = def.OfferPriceStartingMultiplier * SellPercentOfBuyPrice / 100f;
-            def.OrderPriceStartingMultiplier = newOrderStart;
-            def.OrderPriceOverMinimumMultiplier = orderCap * (newOrderStart / orderStart);
+            def.OrderPriceStartingMultiplier = orderStart * SellPriceMultiplier;
+            def.OrderPriceOverMinimumMultiplier = orderCap * SellPriceMultiplier;
 
             // Best price you can sell at vs. best price you can buy at, after drift.
             if (def.OrderPriceOverMinimumMultiplier >= def.OfferPriceBellowMinimumMultiplier)
             {
-                Warn("SellPercentOfBuyPrice=" + SellPercentOfBuyPrice + " lets players buy low at one station and sell high at another ("
+                Warn("SellPriceMultiplier=" + SellPriceMultiplier + " lets players buy low at one station and sell high at another ("
                     + def.Id.SubtypeName + "). Lower it to close the loophole.");
             }
         }
@@ -184,15 +180,15 @@ namespace HardEconomy
                 }
 
                 BuyPriceMultiplier = Read(ini, "BuyPriceMultiplier", BuyPriceMultiplier, 0.01f, 100f);
-                SellPercentOfBuyPrice = Read(ini, "SellPercentOfBuyPrice", SellPercentOfBuyPrice, 0.1f, 100f);
+                SellPriceMultiplier = Read(ini, "SellPriceMultiplier", SellPriceMultiplier, 0.01f, 100f);
                 MissionPayMultiplier = Read(ini, "MissionPayMultiplier", MissionPayMultiplier, 0f, 100f);
             }
 
             ini.Clear();
             Write(ini, "BuyPriceMultiplier", BuyPriceMultiplier,
                 "What stations charge you. 1 = normal, 2 = double.");
-            Write(ini, "SellPercentOfBuyPrice", SellPercentOfBuyPrice,
-                "What stations pay you, as a percent of what they charge.\n10 = they pay a tenth of their selling price. 90 = they pay 10% less than it.\nNormal game is about 59. Above about 45, players can profit by trading between stations.");
+            Write(ini, "SellPriceMultiplier", SellPriceMultiplier,
+                "What stations pay you. 1 = normal, 0.5 = half.");
             Write(ini, "MissionPayMultiplier", MissionPayMultiplier,
                 "Mission payouts. 1 = normal, 0.5 = half.");
 

@@ -7,9 +7,9 @@ trade, including modded items, because it scales the stations' own pricing inste
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `BuyPriceMultiplier` | 2.7 | What stations charge you, compared with normal |
-| `SellPercentOfBuyPrice` | 10 | What stations pay you, as a percent of what they charge |
-| `MissionPayMultiplier` | 0.46 | Mission payouts, compared with normal |
+| `BuyPriceMultiplier` | 2.5 | What stations charge you, compared with normal |
+| `SellPriceMultiplier` | 0.5 | What stations pay you, compared with normal |
+| `MissionPayMultiplier` | 0.5 | Mission payouts, compared with normal |
 
 ## Install
 
