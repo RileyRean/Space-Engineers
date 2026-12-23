@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Sandbox.Definitions;
 using Sandbox.ModAPI;
 using VRage.Game;
+using VRage.Game.Definitions.SessionComponents;
 
 namespace HardEconomy
 {
@@ -24,8 +25,18 @@ namespace HardEconomy
         readonly Dictionary<MyDefinitionId, double> basePrices =
             new Dictionary<MyDefinitionId, double>(MyDefinitionId.Comparer);
 
+        // How much cheaper deep space stations sell, 0.1 = 10%.
+        public readonly float DeepSpaceDiscount;
+
         public ItemValues(float ingotBonus)
         {
+            var economies = MyDefinitionManager.Static.GetAllDefinitions<MySessionComponentEconomyDefinition>();
+            if (economies != null)
+            {
+                foreach (var economy in economies)
+                    DeepSpaceDiscount = economy.DeepSpaceStationStoreBonus;
+            }
+
             foreach (var definition in MyDefinitionManager.Static.GetAllDefinitions())
             {
                 var item = definition as MyPhysicalItemDefinition;

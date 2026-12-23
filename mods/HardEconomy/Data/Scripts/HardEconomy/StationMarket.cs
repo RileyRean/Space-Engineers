@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using Sandbox.Definitions;
 using Sandbox.Game.Entities;
 using Sandbox.ModAPI;
 using VRage.Game;
@@ -10,8 +11,8 @@ using VRage.Game.ObjectBuilders.Definitions;
 
 namespace HardEconomy
 {
-    // Demand that remembers. Every station has its own record of how much of each item it already
-    // bought. The game overwrites listings when it restocks, so they are compared with that record
+    // Demand and stock that remember. Every station has its own record of how much of each item it
+    // already bought and sold. The game overwrites listings when it restocks, so they are compared with that record
     // about once a second and put back.
     class StationMarket
     {
@@ -30,7 +31,7 @@ namespace HardEconomy
         {
             public MyDefinitionId Item;
             public bool IsOffer;     // the station sells it, otherwise the station buys it
-            public double Max;       // full demand
+            public double Max;       // full demand or stock
             public double Used;      // how much of it is used up
             public int Step;         // current quarter, 4 = nothing left
             public int FullPrice;
@@ -43,6 +44,13 @@ namespace HardEconomy
             public Action<int, int, long, long, long> Handler;
         }
 
+        internal class Ship
+        {
+            public int Normal;       // the game's price before the preset
+            public bool ForSale;     // it could be bought at the last look
+            public double SoldHours; // hours until a sold ship is offered again
+        }
+
         public class Station
         {
             public IMyFactionStation Game;
@@ -51,7 +59,7 @@ namespace HardEconomy
             public bool DeepSpace;
             public double UsedSlots;                                   // see MissionBoard
             public Dictionary<long, IMyContract> Offered;              // see MissionBoard
-            internal readonly Dictionary<long, int> Ships = new Dictionary<long, int>(); // listing, normal price
+            internal readonly Dictionary<long, Ship> Ships = new Dictionary<long, Ship>(); // by listing
             internal readonly Dictionary<MyDefinitionId, Entry> Orders = new Dictionary<MyDefinitionId, Entry>(MyDefinitionId.Comparer);
             internal readonly Dictionary<MyDefinitionId, Entry> Offers = new Dictionary<MyDefinitionId, Entry>(MyDefinitionId.Comparer);
         }
@@ -60,13 +68,18 @@ namespace HardEconomy
         public struct TypePrices
         {
             public float Order, Offer, OfferFloor;
-            public int Oxygen, Hydrogen;
+            public int Oxygen, Hydrogen, MaximumGas;
         }
 
         readonly MarketSettings settings;
         readonly ItemValues values;
         readonly Dictionary<string, TypePrices> typePrices;
         readonly float buy, sell;
+        readonly float deepSpaceDiscount;
+
+        // Gas listings have no item, so they are recorded under these names.
+        static readonly MyDefinitionId Oxygen = MyDefinitionId.Parse("MyObjectBuilder_GasProperties/Oxygen");
+        static readonly MyDefinitionId Hydrogen = MyDefinitionId.Parse("MyObjectBuilder_GasProperties/Hydrogen");
 
         readonly Dictionary<long, Station> stations = new Dictionary<long, Station>();
         readonly List<IMyStoreItem> listings = new List<IMyStoreItem>();
@@ -76,7 +89,7 @@ namespace HardEconomy
         public bool SaveNow;
 
         // For /hardeconomy report.
-        int shipsRaised, offersRaised;
+        int shipsRaised, offersRaised, shipsSold;
         int salesByEvent, salesByCounting, putBack, putBackAway, failed, keptAfterLoad, lostAfterLoad;
         string lastSale = "none yet";
 
@@ -87,6 +100,7 @@ namespace HardEconomy
             this.typePrices = typePrices;
             this.buy = buy;
             this.sell = sell;
+            deepSpaceDiscount = values.DeepSpaceDiscount;
         }
 
         public Dictionary<long, Station>.ValueCollection Stations { get { return stations.Values; } }
@@ -167,9 +181,9 @@ namespace HardEconomy
                 if (listing.StoreItemType == StoreItemTypes.Offer && listing.ItemType == ItemTypes.Grid)
                     CheckShip(station, listing);
                 else if (listing.StoreItemType == StoreItemTypes.Offer && listing.ItemType == ItemTypes.Oxygen)
-                    RaiseOldOffer(station, listing, PricesOf(station).Oxygen);
+                    CheckOffer(station, listing, Oxygen, PricesOf(station).Oxygen);
                 else if (listing.StoreItemType == StoreItemTypes.Offer && listing.ItemType == ItemTypes.Hydrogen)
-                    RaiseOldOffer(station, listing, PricesOf(station).Hydrogen);
+                    CheckOffer(station, listing, Hydrogen, PricesOf(station).Hydrogen);
 
                 if (listing.ItemType != ItemTypes.PhysicalItem || !listing.Item.HasValue)
                     continue;
@@ -183,33 +197,53 @@ namespace HardEconomy
 
                 if (listing.StoreItemType == StoreItemTypes.Order)
                     CheckOrder(station, listing, id, isResource, resource);
-                else if (isResource && settings.LimitedDemand && settings.LocationPrices
-                    && settings.SupplyAt(station.Location, resource.Ore) == MarketSettings.Supply.Scarce)
-                    CheckScarceOffer(station, listing, id, resource);
                 else
-                    RaiseOldOffer(station, listing, values.BasePrice(id));
+                    CheckOffer(station, listing, id, values.BasePrice(id));
             }
         }
 
         // The game sets ship prices without looking at the station type's multipliers.
         void CheckShip(Station station, IMyStoreItem listing)
         {
-            int normal;
-            bool known = station.Ships.TryGetValue(listing.Id, out normal);
+            Ship ship;
+            bool known = station.Ships.TryGetValue(listing.Id, out ship);
             if (!known)
             {
-                station.Ships[listing.Id] = normal = listing.PricePerUnit;
+                station.Ships[listing.Id] = ship = new Ship { Normal = listing.PricePerUnit };
                 SaveNow = true;
                 shipsRaised++;
             }
 
             // Unsold ships get a little cheaper with every restock, down to the same floor as other goods.
             TypePrices prices = PricesOf(station);
-            double full = (double)normal * buy;
+            double full = (double)ship.Normal * buy;
             if (!known || listing.PricePerUnit < full * prices.OfferFloor / prices.Offer - 1)
                 listing.PricePerUnit = ToPrice(full);
+
+            if (settings.LimitedStock)
+                LimitShip(ship, listing, ToPrice(full));
         }
 
+        // The game offers a sold ship again at its next restock, for a bit more each time.
+        // New listings of our shipyards also start with none for sale, so only a change counts as sold.
+        void LimitShip(Ship ship, IMyStoreItem listing, int price)
+        {
+            if (ship.SoldHours <= 0 && ship.ForSale && listing.Amount <= 0)
+            {
+                ship.SoldHours = settings.ShipRecoveryHours;
+                SaveNow = true;
+                shipsSold++;
+            }
+            if (ship.SoldHours > 0)
+            {
+                if (listing.Amount != 0)
+                    listing.Amount = 0;
+                SetPriceOnly(listing, price);
+            }
+            ship.ForSale = listing.Amount > 0;
+        }
+
+        // Ships whose listing is gone: replaced by the game, or taken out by a shipyard.
         void ForgetSoldShips(Station station)
         {
             soldShips.Clear();
@@ -267,18 +301,65 @@ namespace HardEconomy
             Apply(station, entry, listing, Math.Max(0, amount), Math.Max(1, price));
         }
 
-        void CheckScarceOffer(Station station, IMyStoreItem listing, MyDefinitionId id, ItemValues.Resource resource)
+        // Everything a station sells except ships. The whole rest of the stock is for sale at once,
+        // and gets more expensive as it runs out.
+        void CheckOffer(Station station, IMyStoreItem listing, MyDefinitionId id, double basePrice)
         {
+            if (!settings.LimitedStock)
+            {
+                RaiseOldOffer(station, listing, basePrice);
+                return;
+            }
+
             Entry entry;
             if (!station.Offers.TryGetValue(id, out entry))
                 station.Offers[id] = entry = NewEntry(id, true);
 
-            var definition = values.Definition(id);
-            entry.Max = Math.Floor((definition == null ? 0 : definition.MaximumOfferAmount) * (double)settings.ScarceOfferAmount);
+            ItemValues.Resource resource;
+            bool scarce = settings.LocationPrices && values.TryGetResource(id, out resource)
+                && settings.SupplyAt(station.Location, resource.Ore) == MarketSettings.Supply.Scarce;
+            entry.Max = FullStock(station, entry, listing, scarce);
+            entry.Used = Math.Min(entry.Used, entry.Max);
+            bool isNew = entry.ListingId != listing.Id && !entry.Loaded;
             Observe(station, entry, listing);
 
-            double price = resource.Value * PricesOf(station).Offer * buy * settings.ScarceOfferPrice;
-            Apply(station, entry, listing, Math.Max(0, (int)(entry.Max - entry.Used)), ToPrice(price));
+            if (basePrice > 0)
+            {
+                double price = basePrice * PricesOf(station).Offer * buy;
+                if (station.DeepSpace)
+                    price *= 1 - deepSpaceDiscount;
+                if (scarce)
+                    price *= settings.ScarceOfferPrice;
+                entry.FullPrice = ToPrice(price);
+            }
+            else if (entry.FullPrice == 0 || isNew)
+                entry.FullPrice = listing.PricePerUnit;
+            entry.Loaded = false;
+
+            UpdateStep(entry);
+            Apply(station, entry, listing, Math.Max(0, (int)(entry.Max - entry.Used + 0.001)),
+                ToPrice(entry.FullPrice * (double)settings.StockPrices[Math.Min(entry.Step, 3)]));
+        }
+
+        double FullStock(Station station, Entry entry, IMyStoreItem listing, bool scarce)
+        {
+            double normal;
+            if (IsGas(entry.Item))
+                normal = PricesOf(station).MaximumGas;
+            else
+            {
+                MyPhysicalItemDefinition definition = values.Definition(entry.Item);
+                normal = definition == null ? 0 : definition.MaximumOfferAmount;
+            }
+            // Items whose mod gives no maximum: what the game put up for sale the first time.
+            if (normal <= 0)
+                return entry.Max > 0 ? entry.Max : listing.Amount;
+            return scarce ? Math.Floor(normal * settings.ScarceOfferAmount) : Math.Ceiling(normal * settings.StockAmount - 0.001);
+        }
+
+        static bool IsGas(MyDefinitionId id)
+        {
+            return id.Equals(Oxygen) || id.Equals(Hydrogen);
         }
 
         // Works out what happened to the listing since the last look.
@@ -430,6 +511,8 @@ namespace HardEconomy
 
         float RecoveryHours(MyDefinitionId id)
         {
+            if (IsGas(id))
+                return settings.GasRecoveryHours;
             ItemValues.Resource resource;
             return settings.RecoveryHoursFor(values.TryGetResource(id, out resource) ? resource.Ore : null);
         }
@@ -443,7 +526,14 @@ namespace HardEconomy
                 foreach (Entry entry in station.Orders.Values)
                     Recover(entry, hours);
                 foreach (Entry entry in station.Offers.Values)
+                {
                     Recover(entry, hours);
+                    // Enough to fly on, so nobody is stranded at an empty station.
+                    if (IsGas(entry.Item))
+                        entry.Used = Math.Min(entry.Used, entry.Max * (1 - settings.GasReserve));
+                }
+                foreach (Ship ship in station.Ships.Values)
+                    ship.SoldHours = Math.Max(0, ship.SoldHours - hours);
             }
         }
 
@@ -518,6 +608,46 @@ namespace HardEconomy
             return text.ToString();
         }
 
+        public string DescribeStock(Station station)
+        {
+            var text = new StringBuilder();
+            text.Append(station.Game.Name).Append(" (").Append(station.FactionType).Append(", ").Append(station.Location).Append(") sells:");
+
+            int ships = 0, soldShips = 0;
+            foreach (Ship ship in station.Ships.Values)
+            {
+                if (ship.SoldHours > 0)
+                    soldShips++;
+                else if (ship.ForSale)
+                    ships++;
+            }
+            if (settings.LimitedStock)
+                text.Append("\nShips: ").Append(ships).Append(", ").Append(soldShips).Append(" sold out");
+
+            foreach (IMyStoreItem listing in station.Game.StoreItems)
+            {
+                if (listing.StoreItemType != StoreItemTypes.Offer || listing.ItemType == ItemTypes.Grid)
+                    continue;
+                if (listing.ItemType == ItemTypes.PhysicalItem && !listing.Item.HasValue)
+                    continue;
+
+                MyDefinitionId id = listing.ItemType == ItemTypes.Oxygen ? Oxygen
+                    : listing.ItemType == ItemTypes.Hydrogen ? Hydrogen : (MyDefinitionId)listing.Item.Value;
+                if (id.SubtypeName.StartsWith(AuctionPrefix))
+                    continue;
+                text.Append("\n").Append(IsGas(id) ? id.SubtypeName : ShortName(id))
+                    .Append(": ").Append(listing.Amount).Append(" at ").Append(listing.PricePerUnit);
+
+                Entry entry;
+                if (station.Offers.TryGetValue(id, out entry) && entry.Max > 0)
+                {
+                    text.Append(", ").Append((int)Math.Round(100 * entry.Used / entry.Max)).Append("% of ")
+                        .Append((long)entry.Max).Append(" sold");
+                }
+            }
+            return text.ToString();
+        }
+
         public string Report()
         {
             return "Stations: " + stations.Count
@@ -525,6 +655,7 @@ namespace HardEconomy
                 + "\nLast sale: " + lastSale
                 + "\nPut back after the game changed them: " + putBack + " listings, " + putBackAway + " at stations not loaded"
                 + "\nStation prices raised: " + shipsRaised + " ships, " + offersRaised + " old listings"
+                + "\nShips bought: " + shipsSold
                 + "\nCould not be changed: " + failed
                 + "\nAfter loading the world: " + keptAfterLoad + " kept, " + lostAfterLoad + " put back";
         }
@@ -549,7 +680,8 @@ namespace HardEconomy
                 if (pair.Value.UsedSlots > 0)
                     text.Append("M;").Append(pair.Key).Append(';').Append(Text(pair.Value.UsedSlots)).Append('\n');
                 foreach (var ship in pair.Value.Ships)
-                    text.Append("G;").Append(pair.Key).Append(';').Append(ship.Key).Append(';').Append(ship.Value).Append('\n');
+                    text.Append("G;").Append(pair.Key).Append(';').Append(ship.Key).Append(';').Append(ship.Value.Normal)
+                        .Append(';').Append(Text(ship.Value.SoldHours)).Append(';').Append(ship.Value.ForSale ? 1 : 0).Append('\n');
                 Save(text, pair.Key, pair.Value.Orders);
                 Save(text, pair.Key, pair.Value.Offers);
             }
@@ -585,9 +717,13 @@ namespace HardEconomy
 
                 long shipId;
                 int shipPrice;
-                if (parts[0] == "G" && parts.Length == 4 && long.TryParse(parts[2], out shipId) && int.TryParse(parts[3], out shipPrice))
+                if (parts[0] == "G" && parts.Length >= 4 && long.TryParse(parts[2], out shipId) && int.TryParse(parts[3], out shipPrice))
                 {
-                    GetOrAdd(id).Ships[shipId] = shipPrice;
+                    // Saves from older versions stop after the price.
+                    var ship = new Ship { Normal = shipPrice };
+                    if (parts.Length == 6 && Number(parts[4], out ship.SoldHours))
+                        ship.ForSale = parts[5] == "1";
+                    GetOrAdd(id).Ships[shipId] = ship;
                     continue;
                 }
 
@@ -605,7 +741,8 @@ namespace HardEconomy
                 entry.SetAmount = amount;
                 entry.SetPrice = price;
                 entry.Loaded = true;
-                entry.Max = FullDemand(item, amount);
+                if (!entry.IsOffer) // stock is worked out at the first look
+                    entry.Max = FullDemand(item, amount);
                 Station station = GetOrAdd(id);
                 (entry.IsOffer ? station.Offers : station.Orders)[item] = entry;
             }

@@ -177,6 +177,7 @@ namespace HardEconomy
                 OfferFloor = offerFloor,
                 Oxygen = def.MinimumOxygenPrice,
                 Hydrogen = def.MinimumHydrogenPrice,
+                MaximumGas = def.MaximumOfferGasAmount,
             };
             AddOrders(def);
 
@@ -436,7 +437,7 @@ namespace HardEconomy
             string command = text.Substring(ChatCommand.Length).Trim().ToLowerInvariant();
 
             if (command == "")
-                Show(summary + "\nMore: " + ChatCommand + " station, " + ChatCommand + " report");
+                Show(summary + "\nMore: " + ChatCommand + " station, " + ChatCommand + " stock, " + ChatCommand + " report");
             else if (MyAPIGateway.Session.IsServer)
                 Show(Answer(command, MyAPIGateway.Session.Player));
             else
@@ -468,10 +469,12 @@ namespace HardEconomy
             if (economy == null)
                 return "Still starting, try again in a moment.";
             if (command == "station")
-                return player == null ? "Only works for players in the world." : economy.DescribeNearest(player.GetPosition());
+                return player == null ? "Only works for players in the world." : economy.DescribeNearest(player.GetPosition(), false);
+            if (command == "stock")
+                return player == null ? "Only works for players in the world." : economy.DescribeNearest(player.GetPosition(), true);
             if (command == "report")
                 return economy.Report();
-            return "Unknown command. Use " + ChatCommand + ", " + ChatCommand + " station or " + ChatCommand + " report.";
+            return "Unknown command. Use " + ChatCommand + ", " + ChatCommand + " station, " + ChatCommand + " stock or " + ChatCommand + " report.";
         }
 
         static void Show(string text)

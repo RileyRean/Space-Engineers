@@ -3,8 +3,8 @@
 A Space Engineers script mod that makes NPC trading harsher. It works on everything NPC stations
 trade, including modded items.
 
-**Simulator only**: compiles against the real game files and passes tests with stand-in game classes, but has
-not run in the game yet.
+**Partly tested in the game**: selling prices, limited demand, mission limits and auction bids were tried in the game.
+The rest compiles against the real game files and passes tests with stand-in game classes.
 
 | Preset | You pay | You receive | Missions | Bounties on NPC ships |
 |---|---|---|---|---|
@@ -22,6 +22,11 @@ not run in the game yet.
 - **Prices by location.** Ores and ingots pay half where the planet has plenty, and double where they are
   scarce, but never more than in the normal game. The lists match the mod *Procedurally Generated Ore*.
   Where an ore is scarce, stations also sell very little of it, at twice the price.
+- **Limited stock.** Everything a station sells runs out: ores, ingots, components, tools, weapons, ammo, bottles, food,
+  gas and ships, also from mods. A full stock is half the most the normal game puts up for sale. What is left costs
+  15%, 35% and 60% more once a quarter, half and three quarters are sold. Stock comes back as slowly as demand, hydrogen
+  and oxygen in 6 hours, and a sold ship after 24 hours. A station restock does not refill it. A little hydrogen and
+  oxygen is always back within ten minutes, so nobody gets stranded.
 - **More to sell.** Mining stations also buy iron, nickel, silicon and ice. Builder stations also buy
   iron, nickel, silicon and cobalt ingots. Ingots pay 25% more than the ore they came from.
 - **Limited missions.** Mining stations offer 3 missions, builders 4, traders 5, others 3, and deep space
@@ -50,6 +55,7 @@ The preset's buy multiplier covers everything stations sell, including ships, wh
 
 - `/hardeconomy` shows the active preset.
 - `/hardeconomy station` shows what the nearest station buys and how much demand is used up.
+- `/hardeconomy stock` shows what the nearest station sells and how much of it is sold.
 - `/hardeconomy report` shows counters that help to check that the mod works.
 - `/shipyard` lists the three nearest shipyards and marks the first on your HUD, `/shipyard 2` marks the second.
 - Admins only: `/shipyard here` makes the station you are at a shipyard, or stops it, `/shipyard restock` changes all its
@@ -81,7 +87,8 @@ The host or dedicated server applies the settings for everyone, and anyone can t
 
 ## Known limits
 
-- Player-owned stores set their own prices and are not affected.
+- Player-owned stores set their own prices and are not affected. Neither are store blocks on NPC ships and bases that
+  are not economy stations.
 - "Obtain and deliver" missions still pay the item's normal value; only their base reward is scaled.
 - Search, courier and repair missions have a distance, fuel or repair-cost part that is not scaled.
 - Repair and grid storage fees are not changed.

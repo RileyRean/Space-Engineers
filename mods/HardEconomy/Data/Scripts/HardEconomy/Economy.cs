@@ -103,10 +103,11 @@ namespace HardEconomy
             market.Close();
         }
 
-        public string DescribeNearest(Vector3D position)
+        public string DescribeNearest(Vector3D position, bool stock)
         {
             StationMarket.Station station = market.Nearest(position);
-            return station == null ? "There are no NPC stations in this world." : market.Describe(station);
+            return station == null ? "There are no NPC stations in this world."
+                : stock ? market.DescribeStock(station) : market.Describe(station);
         }
 
         public string Report()

@@ -6,11 +6,12 @@ using VRage.Game.ModAPI.Ingame.Utilities;
 
 namespace HardEconomy
 {
-    // Everything in HardEconomy.ini except the preset: station demand, location prices and missions.
+    // Everything in HardEconomy.ini except the preset: station demand and stock, location prices and missions.
     // The values below are the defaults written to a new file.
     class MarketSettings
     {
         const string Stations = "Stations";
+        const string Stock = "Stock";
         const string Demand = "Demand";
         const string Recovery = "RecoveryHours";
         const string Plentiful = "Plentiful";
@@ -33,6 +34,15 @@ namespace HardEconomy
 
         // Price of each quarter of the demand, compared with the full price.
         public readonly float[] StepPrices = { 1f, 0.85f, 0.65f, 0.4f };
+
+        public bool LimitedStock = true;
+        public float StockAmount = 0.5f;
+        public float GasRecoveryHours = 6f;
+        public float GasReserve = 0.05f;
+        public float ShipRecoveryHours = 24f;
+
+        // Price of what is left after each quarter of the stock is sold, compared with the full stock.
+        public readonly float[] StockPrices = { 1f, 1.15f, 1.35f, 1.6f };
 
         public bool LimitMissions = true;
         public bool DeliveriesUseDemand = true;
@@ -185,6 +195,14 @@ namespace HardEconomy
             for (int i = 0; i < StepPrices.Length; i++)
                 StepPrices[i] = Number(ini, Stations, "PriceOfQuarter" + (i + 1), StepPrices[i], 0.01f, 1f);
 
+            LimitedStock = ini.Get(Stock, "LimitedStock").ToBoolean(LimitedStock);
+            StockAmount = Number(ini, Stock, "StockAmount", StockAmount, 0.001f, 1000f);
+            GasRecoveryHours = Number(ini, Stock, "GasRecoveryHours", GasRecoveryHours, 0.1f, 10000f);
+            GasReserve = Number(ini, Stock, "GasReserve", GasReserve, 0f, 1f);
+            ShipRecoveryHours = Number(ini, Stock, "ShipRecoveryHours", ShipRecoveryHours, 0.1f, 10000f);
+            for (int i = 1; i < StockPrices.Length; i++)
+                StockPrices[i] = Number(ini, Stock, "PriceOfQuarter" + (i + 1), StockPrices[i], 1f, 100f);
+
             LimitMissions = ini.Get(Missions, "LimitMissions").ToBoolean(LimitMissions);
             DeliveriesUseDemand = ini.Get(Missions, "DeliveriesUseDemand").ToBoolean(DeliveriesUseDemand);
             SlotReturnHours = Number(ini, Missions, "SlotReturnHours", SlotReturnHours, 0.1f, 10000f);
@@ -214,7 +232,8 @@ namespace HardEconomy
             Set(ini, Stations, "ScarcePrice", ScarcePrice, null);
             Set(ini, Stations, "IngotBonus", IngotBonus, "Ingots pay this much compared with the ore they came from.");
             Set(ini, Stations, "ScarceOfferAmount", ScarceOfferAmount,
-                "Where an ore is scarce, stations sell only this part of the normal maximum, at this many times the price.");
+                "Where an ore is scarce, stations sell only this part of the normal maximum, at this many times the price.\n"
+                + "Needs LocationPrices and LimitedStock.");
             Set(ini, Stations, "ScarceOfferPrice", ScarceOfferPrice, null);
             for (int i = 0; i < StepPrices.Length; i++)
             {
@@ -222,7 +241,21 @@ namespace HardEconomy
                     i == 0 ? "What stations pay for each quarter of their demand. 1 = full price." : null);
             }
             Set(ini, Stations, "DefaultRecoveryHours", DefaultRecoveryHours,
-                "Hours until used up demand is back, for everything not listed in [RecoveryHours].\nOnly counts while the world is running.");
+                "Hours until used up demand and stock are back, for everything not listed in [RecoveryHours].\nOnly counts while the world is running.");
+
+            Set(ini, Stock, "LimitedStock", LimitedStock,
+                "Everything stations sell runs out and comes back slowly: items, gas and ships, also from mods.\n"
+                + "Items take as long as in [RecoveryHours] and DefaultRecoveryHours. false = normal game.");
+            Set(ini, Stock, "StockAmount", StockAmount, "Full stock, compared with the most the normal game puts up for sale.");
+            for (int i = 1; i < StockPrices.Length; i++)
+            {
+                Set(ini, Stock, "PriceOfQuarter" + (i + 1), StockPrices[i],
+                    i == 1 ? "What the rest costs after a quarter, half and three quarters of the stock are sold. 1 = full stock price." : null);
+            }
+            Set(ini, Stock, "GasRecoveryHours", GasRecoveryHours, "Hours until sold hydrogen and oxygen are back.");
+            Set(ini, Stock, "GasReserve", GasReserve,
+                "This part of the hydrogen and oxygen is always back within ten minutes, so nobody gets stranded.");
+            Set(ini, Stock, "ShipRecoveryHours", ShipRecoveryHours, "Hours until a sold ship is for sale again. Shipyards have their own file.");
 
             Set(ini, Missions, "LimitMissions", LimitMissions, "Limits how many missions a station offers. false = normal game.");
             foreach (var pair in MissionSlots)
@@ -252,7 +285,7 @@ namespace HardEconomy
             }
 
             ini.SetSectionComment(Demand, "How much ore one station wants in total. Ingots use the amount this ore refines into.");
-            ini.SetSectionComment(Recovery, "Hours until used up demand is back.");
+            ini.SetSectionComment(Recovery, "Hours until used up demand and stock are back. Ingots use the time of their ore.");
             ini.SetSectionComment(Plentiful, "Ores that are common at each planet. Space = asteroid and deep space stations.\nAdd modded planets by their name.");
             ini.SetSectionComment(Scarce, "Ores that are rare or missing at each planet.");
             ini.SetSectionComment(ExtraOrders, "Items a station type also buys, on top of the normal game.");
