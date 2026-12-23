@@ -52,6 +52,12 @@ The rest compiles against the real game files and passes tests with stand-in gam
   *Apps* and pick *Vrakro wreck auctions*. With empty hands, left click the sides of the screen for the previous or next
   auction, and the middle to bid. Click again to confirm. F still opens the panel's settings. Middle-click also works,
   and on a gamepad it is RB.
+- **Station prices, on LCDs and in chat.** Look up which stations buy or sell an item, at what price, how much they still
+  want or have, and how far away they are. On any LCD, set *Content* to *Apps* and pick *Station prices*. Click the sides for
+  the previous or next page, *Next item* and *Open* to see the best stations for one item, and *Mark on HUD* to go there.
+  Each further click marks the next station. At a station, where screens cannot be used, type `/prices`. All stations are
+  listed except those that are hostile to you, also ones you have not visited. Prices are the ones in the store window, without
+  ships. They refresh about once a minute while you look, and right away when you click.
 - **Shipyards.** Each builder, military and pirate faction that has stations turns one in space and one on a planet
   into a shipyard. It has about 40 ships for sale at a time, more than twice as many as other stations: the ones other
   stations sell, cargo ships, drifting ships, drones and pirate ships, modded ones included. A ship nobody buys leaves
@@ -68,6 +74,8 @@ The preset's buy multiplier covers everything stations sell, including ships, wh
 - `/hardeconomy station` shows what the nearest station buys and how much demand is used up.
 - `/hardeconomy stock` shows what the nearest station sells and how much of it is sold.
 - `/hardeconomy report` shows counters that help to check that the mod works.
+- `/prices` shows what the nearest station trades and which station has a better price. `/prices gold` compares all stations
+  for matching items, `/prices mark 2` puts number 2 of that list on your HUD, and `/prices mark` removes the marker.
 - `/shipyard` lists the three nearest shipyards and marks the first on your HUD, `/shipyard 2` marks the second.
 - Admins only: `/shipyard here` makes the station you are at a shipyard, or stops it, `/shipyard restock` changes all its
   ships, `/shipyard report` shows counters.
@@ -99,6 +107,8 @@ The host or dedicated server applies the settings for everyone, and anyone can t
 
 ## Known limits
 
+- With `Preset=Tough`, or in a world with assembler speed 1x, buying ore and selling what you make from it can pay when the
+  refinery has the best yield modules. Buying and reselling the same item never pays with the built-in presets.
 - Player-owned stores set their own prices and are not affected. Neither are store blocks on NPC ships and bases that
   are not economy stations.
 - "Obtain and deliver" missions still pay the item's normal value; only their base reward is scaled.

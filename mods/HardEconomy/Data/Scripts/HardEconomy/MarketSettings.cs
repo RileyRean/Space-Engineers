@@ -19,6 +19,7 @@ namespace HardEconomy
         const string Scarce = "Scarce";
         const string ExtraOrders = "ExtraOrders";
         const string Missions = "Missions";
+        const string Prices = "Prices";
 
         // Location name for stations that are not on or around a planet.
         public const string Space = "Space";
@@ -53,6 +54,7 @@ namespace HardEconomy
 
         // Minutes between the game's own store updates, 0 = leave the world's setting alone.
         public int StoreUpdateMinutes = 30;
+        public bool ShowPrices = true;
 
         public bool LimitMissions = true;
         public bool DeliveriesUseDemand = true;
@@ -221,6 +223,7 @@ namespace HardEconomy
             // The game allows 5 to 60 minutes.
             StoreUpdateMinutes = ini.Get(Stations, "StoreUpdateMinutes").ToInt32(StoreUpdateMinutes);
             StoreUpdateMinutes = StoreUpdateMinutes <= 0 ? 0 : Math.Max(5, Math.Min(60, StoreUpdateMinutes));
+            ShowPrices = ini.Get(Prices, "ShowPrices").ToBoolean(ShowPrices);
 
             LimitMissions = ini.Get(Missions, "LimitMissions").ToBoolean(LimitMissions);
             DeliveriesUseDemand = ini.Get(Missions, "DeliveriesUseDemand").ToBoolean(DeliveriesUseDemand);
@@ -289,6 +292,8 @@ namespace HardEconomy
                 + "0.3 = at most 30% less. 0 = off. Fades as the demand comes back.");
             Set(ini, TotalTrade, "FullEffectAt", FullEffectAt,
                 "Prices have moved all the way once this part of the stock or demand of all stations is used up. 0.5 = half.");
+            Set(ini, Prices, "ShowPrices", ShowPrices,
+                "Players can compare the prices of all stations, on LCD screens with the app Station prices and with /prices in chat.");
 
             Set(ini, Missions, "LimitMissions", LimitMissions, "Limits how many missions a station offers. false = normal game.");
             foreach (var pair in MissionSlots)

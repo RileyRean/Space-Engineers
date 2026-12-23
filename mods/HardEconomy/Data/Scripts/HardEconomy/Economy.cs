@@ -95,6 +95,8 @@ namespace HardEconomy
             }
         }
 
+        public StationMarket Market { get { return market; } }
+
         public void Save()
         {
             var text = new StringBuilder();

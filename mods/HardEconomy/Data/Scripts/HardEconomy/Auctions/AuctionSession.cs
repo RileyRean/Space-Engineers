@@ -159,7 +159,7 @@ namespace HardEconomy
         // Runs for every player, at the moment the game reads the mouse.
         public override void HandleInput()
         {
-            string command = AuctionApp.ReadInput();
+            string command = ScreenApp.ReadInput();
             if (command != null)
                 SendCommand(command);
         }
@@ -556,7 +556,7 @@ namespace HardEconomy
             }
             if (command == "aim") // sent by the LCD app
             {
-                AuctionApp.TakeLeftClick(player.IdentityId, argument == "on");
+                ScreenApp.TakeLeftClick(player.IdentityId, argument == "on");
                 return null;
             }
 

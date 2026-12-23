@@ -55,6 +55,7 @@ namespace HardEconomy
         public class Station
         {
             public IMyFactionStation Game;
+            public long Faction;
             public string FactionType;
             public string Location;
             public bool DeepSpace;
@@ -134,6 +135,7 @@ namespace HardEconomy
                     if (station.Location != null)
                         continue;
 
+                    station.Faction = faction.FactionId;
                     station.FactionType = faction.FactionType.ToString();
                     station.DeepSpace = game.IsDeepSpaceStation;
                     station.Location = LocationOf(game);
@@ -629,6 +631,53 @@ namespace HardEconomy
         {
             Entry entry = OrderEntry(station, id, amount);
             entry.Used = Math.Min(entry.Max, entry.Used + amount);
+        }
+
+        // ---------------------------------------------------------------- price lists
+
+        // What every station trades right now, except ships. trades says if a faction deals with the player.
+        public PriceBoard Prices(Func<long, bool> trades)
+        {
+            var board = new PriceBoard { Enabled = settings.ShowPrices };
+            if (!settings.ShowPrices)
+                return board;
+
+            foreach (var pair in stations)
+            {
+                Station station = pair.Value;
+                if (station.Game == null || !trades(station.Faction))
+                    continue;
+                var place = new PriceBoard.Place { Id = pair.Key, Name = station.Game.Name ?? "", Position = station.Game.Position };
+                board.Places.Add(place);
+
+                foreach (IMyStoreItem listing in station.Game.StoreItems)
+                {
+                    MyDefinitionId id;
+                    if (!TryGetId(listing, out id))
+                        continue;
+                    bool buys = listing.StoreItemType == StoreItemTypes.Order;
+                    Entry entry;
+                    bool known = (buys ? station.Orders : station.Offers).TryGetValue(id, out entry);
+                    board.Add(place, ShortName(id), buys, listing.PricePerUnit, listing.Amount,
+                        known ? Math.Max(listing.Amount, (long)(entry.Max - entry.Used + 0.001)) : listing.Amount);
+                }
+            }
+            return board;
+        }
+
+        // False for ships and for listings of the auctions.
+        static bool TryGetId(IMyStoreItem listing, out MyDefinitionId id)
+        {
+            id = Oxygen;
+            if (listing.ItemType == ItemTypes.Oxygen)
+                return true;
+            id = Hydrogen;
+            if (listing.ItemType == ItemTypes.Hydrogen)
+                return true;
+            if (listing.ItemType != ItemTypes.PhysicalItem || !listing.Item.HasValue)
+                return false;
+            id = listing.Item.Value;
+            return !id.SubtypeName.StartsWith(AuctionPrefix);
         }
 
         // ---------------------------------------------------------------- reports

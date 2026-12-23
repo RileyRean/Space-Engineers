@@ -71,6 +71,9 @@ namespace HardEconomy
         ItemValues values;   // server only
         Economy economy;     // server only
 
+        // For the price lists. Null on clients, and until the world has started.
+        internal static StationMarket Market;
+
         public override void LoadData()
         {
             MyAPIGateway.Utilities.MessageEntered += OnChat;
@@ -109,9 +112,11 @@ namespace HardEconomy
             MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(Channel, OnMessage);
             networkHooked = true;
 
-            if (MyAPIGateway.Session.IsServer)
-                economy = new Economy(settings, values, normalPrices, BuyPriceMultiplier, SellPriceMultiplier,
-                    string.Format(CultureInfo.InvariantCulture, "{0}/{1}/{2}", MissionPayMultiplier, BountyPayMultiplier, BountyRarity));
+            if (!MyAPIGateway.Session.IsServer)
+                return;
+            economy = new Economy(settings, values, normalPrices, BuyPriceMultiplier, SellPriceMultiplier,
+                string.Format(CultureInfo.InvariantCulture, "{0}/{1}/{2}", MissionPayMultiplier, BountyPayMultiplier, BountyRarity));
+            Market = economy.Market;
         }
 
         public override void UpdateAfterSimulation()
@@ -135,6 +140,7 @@ namespace HardEconomy
             if (economy != null)
                 economy.Close();
             economy = null;
+            Market = null;
 
             for (int i = undo.Count - 1; i >= 0; i--)
                 undo[i]();
