@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Text;
 using Sandbox.ModAPI;
 using VRageMath;
@@ -18,7 +17,7 @@ namespace HardEconomy
         const int SaveTicks = 60 * TicksPerSecond;
         const int RecoveryTicks = 10 * 60 * TicksPerSecond; // ten minutes, like the game's own restock
         const string TimePrefix = "T;";
-        const string PayPrefix = "P;"; // the mission pay the current missions were made with
+        const string PayPrefix = "P;"; // the pay settings the current missions were made with
 
         readonly StationMarket market;
         readonly MissionBoard missions;
@@ -28,9 +27,9 @@ namespace HardEconomy
         int recoveryTicks;
         readonly string missionPay;
 
-        public Economy(MarketSettings settings, ItemValues values, Dictionary<string, StationMarket.TypePrices> normalPrices, float buy, float sell, float missionPay)
+        public Economy(MarketSettings settings, ItemValues values, Dictionary<string, StationMarket.TypePrices> normalPrices, float buy, float sell, string missionPay)
         {
-            this.missionPay = missionPay.ToString(CultureInfo.InvariantCulture);
+            this.missionPay = missionPay;
             string savedPay = "1";
 
             market = new StationMarket(settings, values, normalPrices, buy, sell);

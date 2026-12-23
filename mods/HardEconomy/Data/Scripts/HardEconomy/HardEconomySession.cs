@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using Sandbox.Definitions;
@@ -8,6 +9,7 @@ using VRage.Game;
 using VRage.Game.Components;
 using VRage.Game.ModAPI;
 using VRage.Game.ModAPI.Ingame.Utilities;
+using VRage.Game.ObjectBuilders.Definitions;
 using VRage.ObjectBuilders;
 using VRage.Utils;
 
@@ -29,14 +31,16 @@ namespace HardEconomy
         struct Preset
         {
             public readonly string Name;
-            public readonly float Buy, Sell, Missions;
+            public readonly float Buy, Sell, Missions, Bounties, BountyRarity;
 
-            public Preset(string name, float buy, float sell, float missions)
+            public Preset(string name, float buy, float sell, float missions, float bounties, float bountyRarity)
             {
                 Name = name;
                 Buy = buy;
                 Sell = sell;
                 Missions = missions;
+                Bounties = bounties;
+                BountyRarity = bountyRarity;
             }
         }
 
@@ -44,9 +48,9 @@ namespace HardEconomy
 
         static readonly Preset[] Presets =
         {
-            new Preset("Tough", 1.5f, 0.75f, 0.75f),
-            new Preset("Hard", 2.5f, 0.5f, 0.5f),
-            new Preset("Brutal", 4f, 0.25f, 0.35f),
+            new Preset("Tough", 1.5f, 0.75f, 0.75f, 0.5f, 0.5f),
+            new Preset("Hard", 2.5f, 0.5f, 0.5f, 0.25f, 1f),
+            new Preset("Brutal", 4f, 0.25f, 0.35f, 0.15f, 1.5f),
         };
 
         string presetName = "Hard";
@@ -55,6 +59,8 @@ namespace HardEconomy
         float BuyPriceMultiplier = 2.5f;
         float SellPriceMultiplier = 0.5f;
         float MissionPayMultiplier = 0.5f;
+        float BountyPayMultiplier = 0.25f;
+        float BountyRarity = 1f;
 
         // Definitions outlive the world, so every change is recorded and reverted on unload.
         readonly List<Action> undo = new List<Action>();
@@ -85,8 +91,8 @@ namespace HardEconomy
             int contracts = ScaleMissions();
 
             summary = string.Format(
-                "{0}: buying costs x{1}, selling pays x{2}, missions pay x{3}. Changed {4} faction types and {5} mission types.",
-                presetName, BuyPriceMultiplier, SellPriceMultiplier, MissionPayMultiplier, factions, contracts);
+                "{0}: buying costs x{1}, selling pays x{2}, missions pay x{3}, bounties x{4}. Changed {5} faction types and {6} mission types.",
+                presetName, BuyPriceMultiplier, SellPriceMultiplier, MissionPayMultiplier, BountyPayMultiplier, factions, contracts);
             Log(summary);
             MyAPIGateway.Utilities.SetVariable<string>(SyncId, summary); // sent to players as they join
 
@@ -100,7 +106,8 @@ namespace HardEconomy
             networkHooked = true;
 
             if (MyAPIGateway.Session.IsServer)
-                economy = new Economy(settings, values, normalPrices, BuyPriceMultiplier, SellPriceMultiplier, MissionPayMultiplier);
+                economy = new Economy(settings, values, normalPrices, BuyPriceMultiplier, SellPriceMultiplier,
+                    string.Format(CultureInfo.InvariantCulture, "{0}/{1}/{2}", MissionPayMultiplier, BountyPayMultiplier, BountyRarity));
         }
 
         public override void UpdateAfterSimulation()
@@ -251,7 +258,10 @@ namespace HardEconomy
                 var def = pair.Value;
                 long money = def.MinimumMoney;
                 undo.Add(() => def.MinimumMoney = money);
-                def.MinimumMoney = (long)Math.Round(money * (double)MissionPayMultiplier);
+                var bounty = def as MyContractTypePvEBountyDefinition;
+                def.MinimumMoney = (long)Math.Round(money * (double)(bounty != null ? BountyPayMultiplier : MissionPayMultiplier));
+                if (bounty != null)
+                    MakeToughTargetsRarer(bounty);
 
                 // Missions with an extra payout on top of the base reward.
                 var salvage = def as MyContractTypeSalvageDefinition;
@@ -276,6 +286,36 @@ namespace HardEconomy
             return count;
         }
 
+        // The game picks a target at random from this list and pays more for tougher ones. It has no
+        // chance setting, so easy targets are listed more often. With rarity 1, a target that pays
+        // 5 times as much comes up 5 times less often.
+        void MakeToughTargetsRarer(MyContractTypePvEBountyDefinition bounty)
+        {
+            const double MostCopies = 100;
+            List<MyBountySpawnGroupEntry> targets = bounty.TargetSpawnGroups;
+            if (targets == null || targets.Count < 2 || BountyRarity <= 0)
+                return;
+
+            float easiest = float.MaxValue;
+            foreach (MyBountySpawnGroupEntry target in targets)
+            {
+                if (target.RewardMultiplier > 0)
+                    easiest = Math.Min(easiest, target.RewardMultiplier);
+            }
+
+            var weighted = new List<MyBountySpawnGroupEntry>();
+            foreach (MyBountySpawnGroupEntry target in targets)
+            {
+                double share = target.RewardMultiplier > 0 ? Math.Pow(easiest / target.RewardMultiplier, BountyRarity) : 1;
+                int copies = Math.Max(1, (int)Math.Round(MostCopies * share));
+                for (int i = 0; i < copies; i++)
+                    weighted.Add(target);
+            }
+
+            undo.Add(() => bounty.TargetSpawnGroups = targets);
+            bounty.TargetSpawnGroups = weighted;
+        }
+
         void LoadConfig()
         {
             // While a brand new world is being created, world storage can point into the game's own
@@ -289,9 +329,8 @@ namespace HardEconomy
             }
 
             var ini = new MyIni();
-            float customBuy = BuyPriceMultiplier;
-            float customSell = SellPriceMultiplier;
-            float customMissions = MissionPayMultiplier;
+            var custom = new Preset(CustomPreset, BuyPriceMultiplier, SellPriceMultiplier, MissionPayMultiplier,
+                BountyPayMultiplier, BountyRarity);
 
             if (MyAPIGateway.Utilities.FileExistsInWorldStorage(FileName, typeof(HardEconomySession)))
             {
@@ -307,12 +346,15 @@ namespace HardEconomy
                     return;
                 }
 
-                customBuy = Read(ini, "BuyPriceMultiplier", customBuy, 0.01f, 100f);
-                customSell = Read(ini, "SellPriceMultiplier", customSell, 0.01f, 100f);
-                customMissions = Read(ini, "MissionPayMultiplier", customMissions, 0f, 100f);
+                custom = new Preset(CustomPreset,
+                    Read(ini, "BuyPriceMultiplier", custom.Buy, 0.01f, 100f),
+                    Read(ini, "SellPriceMultiplier", custom.Sell, 0.01f, 100f),
+                    Read(ini, "MissionPayMultiplier", custom.Missions, 0f, 100f),
+                    Read(ini, "BountyPayMultiplier", custom.Bounties, 0f, 100f),
+                    Read(ini, "BountyRarity", custom.BountyRarity, 0f, 5f));
 
                 string wanted = ini.Get(Section, "Preset").ToString(presetName).Trim();
-                if (!ApplyPreset(wanted, customBuy, customSell, customMissions))
+                if (!ApplyPreset(wanted, custom))
                 {
                     Warn("Unknown preset '" + wanted + "' in " + FileName + ", using Hard. Choose Tough, Hard, Brutal or Custom.");
                     return;
@@ -324,24 +366,28 @@ namespace HardEconomy
             ini.Set(Section, "Preset", presetName);
             ini.SetComment(Section, "Preset",
                 "Tough, Hard, Brutal or Custom. Reload the world after changing it.\n"
-                + "Tough:  buy x1.5, sell x0.75, missions x0.75\n"
-                + "Hard:   buy x2.5, sell x0.5,  missions x0.5\n"
-                + "Brutal: buy x4,   sell x0.25, missions x0.35");
-            Write(ini, "BuyPriceMultiplier", customBuy,
-                "The three numbers below are only used with Preset=Custom.\nWhat stations charge you. 1 = normal, 2 = double.");
-            Write(ini, "SellPriceMultiplier", customSell, "What stations pay you. 1 = normal, 0.5 = half.");
-            Write(ini, "MissionPayMultiplier", customMissions, "Mission payouts. 1 = normal, 0.5 = half.");
+                + "Tough:  buy x1.5, sell x0.75, missions x0.75, bounties x0.5,  BountyRarity 0.5\n"
+                + "Hard:   buy x2.5, sell x0.5,  missions x0.5,  bounties x0.25, BountyRarity 1\n"
+                + "Brutal: buy x4,   sell x0.25, missions x0.35, bounties x0.15, BountyRarity 1.5");
+            Write(ini, "BuyPriceMultiplier", custom.Buy,
+                "The numbers below are only used with Preset=Custom.\nWhat stations charge you. 1 = normal, 2 = double.");
+            Write(ini, "SellPriceMultiplier", custom.Sell, "What stations pay you. 1 = normal, 0.5 = half.");
+            Write(ini, "MissionPayMultiplier", custom.Missions, "Mission payouts, except bounties. 1 = normal, 0.5 = half.");
+            Write(ini, "BountyPayMultiplier", custom.Bounties, "Payouts for bounties on NPC ships. 1 = normal, 0.25 = a quarter.");
+            Write(ini, "BountyRarity", custom.BountyRarity,
+                "How rare tough bounty targets are. 0 = normal. 1 = a target that pays 5 times as much comes up 5 times less often.\n"
+                + "Higher = rarer, at most 5.");
             settings.Write(ini);
 
             using (TextWriter file = MyAPIGateway.Utilities.WriteFileInWorldStorage(FileName, typeof(HardEconomySession)))
                 file.Write(ini.ToString());
         }
 
-        bool ApplyPreset(string name, float customBuy, float customSell, float customMissions)
+        bool ApplyPreset(string name, Preset custom)
         {
             if (name.Equals(CustomPreset, StringComparison.OrdinalIgnoreCase))
             {
-                Use(new Preset(CustomPreset, customBuy, customSell, customMissions));
+                Use(custom);
                 return true;
             }
 
@@ -363,6 +409,8 @@ namespace HardEconomy
             BuyPriceMultiplier = preset.Buy;
             SellPriceMultiplier = preset.Sell;
             MissionPayMultiplier = preset.Missions;
+            BountyPayMultiplier = preset.Bounties;
+            BountyRarity = preset.BountyRarity;
         }
 
         static float Read(MyIni ini, string key, float fallback, float min, float max)

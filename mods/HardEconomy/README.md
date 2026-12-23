@@ -6,12 +6,12 @@ trade, including modded items.
 **Simulator only**: compiles against the real game files and passes tests with stand-in game classes, but has
 not run in the game yet.
 
-| Preset | You pay | You receive | Missions |
-|---|---|---|---|
-| Tough | x1.5 | x0.75 | x0.75 |
-| **Hard** (default) | x2.5 | x0.5 | x0.5 |
-| Brutal | x4 | x0.25 | x0.35 |
-| Custom | your own numbers | | |
+| Preset | You pay | You receive | Missions | Bounties on NPC ships |
+|---|---|---|---|---|
+| Tough | x1.5 | x0.75 | x0.75 | x0.5 |
+| **Hard** (default) | x2.5 | x0.5 | x0.5 | x0.25 |
+| Brutal | x4 | x0.25 | x0.35 | x0.15 |
+| Custom | your own numbers | | | |
 
 ## What it does
 
@@ -27,6 +27,8 @@ not run in the game yet.
 - **Limited missions.** Mining stations offer 3 missions, builders 4, traders 5, others 3, and deep space
   stations at most 2. An accepted mission is replaced after 2 hours. Delivery missions use up the same
   demand as selling.
+- **Rarer tough bounties.** The better a bounty target pays, the rarer it is. In Hard, a target that pays 5 times
+  as much comes up 5 times less often.
 - **Wreck auctions.** About every 2 hours of play, a station auctions one of about 245 things, modded ones
   included: wrecks from the salvage missions, damaged ships that stations normally sell, damaged cargo ships and
   drifting ships, captured drones and pirate ships, or a crate of components. Damage is different every time.
@@ -56,7 +58,7 @@ The preset's buy multiplier covers everything stations sell, including ships, wh
 ## Change the settings
 
 Edit `HardEconomy.ini` inside the world's `Storage` folder, set `Preset=` to one of the names above,
-then reload the world. The three multipliers in that file are only used with `Preset=Custom`.
+then reload the world. The multipliers and `BountyRarity` at the top of that file are only used with `Preset=Custom`.
 The amounts, recovery times, location lists and mission limits are in the same file, and each feature
 can be switched off there. Auctions have their own file, `HardEconomyAuctions.ini`.
 A brand new world gets this file the second time it is loaded.
