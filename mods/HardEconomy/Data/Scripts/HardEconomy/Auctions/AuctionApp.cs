@@ -104,7 +104,7 @@ namespace HardEconomy
         // Returns the command for the server when the player confirms a bid, otherwise null.
         public static string ReadClick()
         {
-            IMyInput input = MyAPIGateway.Input;
+            VRage.ModAPI.IMyInput input = MyAPIGateway.Input; // VRage.Input has one too
             if (open.Count == 0 || input == null)
                 return null;
             // Left click and F already open the panel's own settings, so the app uses the middle button.
