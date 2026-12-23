@@ -11,6 +11,7 @@ using VRage.Game.ObjectBuilders.Definitions;
 namespace HardEconomy
 {
     // Decides which stations are shipyards and keeps their stock: ships leave after some hours, and others take their place.
+    // The place of a ship that was bought stays empty for longer.
     class ShipyardList
     {
         const int SecondsHidden = 3;        // a new listing cannot be bought until StationMarket has raised its price
@@ -25,17 +26,25 @@ namespace HardEconomy
             public int Hidden;    // seconds left before it can be bought
         }
 
+        // The place of a ship that was bought. The same ship does not come back before it is filled again.
+        internal class Gap
+        {
+            public string Prefab;
+            public double Since; // on our own clock, in hours
+        }
+
         public class Yard
         {
             public IMyFactionStation Station;
             internal readonly List<Listing> Listings = new List<Listing>();
+            internal readonly List<Gap> Gaps = new List<Gap>();
             public bool Active;
         }
 
         readonly ShipCatalog catalog;
         readonly HashSet<string> types;
         readonly int stockSize;
-        readonly float stockHours;
+        readonly float stockHours, soldHours;
         readonly Random random;
 
         readonly Dictionary<long, Yard> yards = new Dictionary<long, Yard>();
@@ -44,12 +53,13 @@ namespace HardEconomy
 
         public int Sold, Expired, Refused;
 
-        public ShipyardList(ShipCatalog catalog, IEnumerable<string> types, int stockSize, float stockHours, Random random)
+        public ShipyardList(ShipCatalog catalog, IEnumerable<string> types, int stockSize, float stockHours, float soldHours, Random random)
         {
             this.catalog = catalog;
             this.types = new HashSet<string>(types, StringComparer.OrdinalIgnoreCase);
             this.stockSize = stockSize;
             this.stockHours = stockHours;
+            this.soldHours = soldHours;
             this.random = random;
         }
 
@@ -163,9 +173,15 @@ namespace HardEconomy
                 if (yard.Station == null)
                     continue;
                 RemoveOld(yard);
-                if (yard.Active && catalog.Ready && (yard.Listings.Count < stockSize || yard.Listings.Exists(listing => listing.Id == 0)))
+                yard.Gaps.RemoveAll(gap => gap.Since + soldHours <= clock);
+                if (yard.Active && catalog.Ready && (yard.Listings.Count < Places(yard) || yard.Listings.Exists(listing => listing.Id == 0)))
                     Fill(yard);
             }
+        }
+
+        int Places(Yard yard)
+        {
+            return stockSize - yard.Gaps.Count;
         }
 
         void RemoveOld(Yard yard)
@@ -195,7 +211,10 @@ namespace HardEconomy
                     continue;
 
                 if (sold)
+                {
                     Sold++;
+                    yard.Gaps.Add(new Gap { Prefab = listing.Prefab, Since = clock });
+                }
                 else
                     Expired++;
                 Remove(yard, i, item);
@@ -227,8 +246,10 @@ namespace HardEconomy
             if (store == null)
                 return;
 
-            bool firstTime = yard.Listings.Count == 0;
+            bool firstTime = yard.Listings.Count == 0 && yard.Gaps.Count == 0;
             var listed = new HashSet<string>();
+            foreach (Gap gap in yard.Gaps)
+                listed.Add(gap.Prefab);
             foreach (IMyStoreItem item in yard.Station.StoreItems)
             {
                 if (item.ItemType == ItemTypes.Grid && item.PrefabName != null)
@@ -247,7 +268,7 @@ namespace HardEconomy
                     yard.Listings.RemoveAt(i);
             }
 
-            while (yard.Listings.Count < stockSize && fitting.Count > 0)
+            while (yard.Listings.Count < Places(yard) && fitting.Count > 0)
             {
                 ShipCatalog.Ship ship = Pick(fitting);
                 fitting.Remove(ship);
@@ -304,7 +325,13 @@ namespace HardEconomy
         }
 
         // Makes room for a completely new stock.
-        public void Clear(Yard yard)
+        public void Restock(Yard yard)
+        {
+            Clear(yard);
+            yard.Gaps.Clear();
+        }
+
+        void Clear(Yard yard)
         {
             for (int i = yard.Listings.Count - 1; i >= 0; i--)
             {
@@ -323,6 +350,11 @@ namespace HardEconomy
                 if (yard.Station != null)
                     Clear(yard);
             }
+        }
+
+        public static int CountGaps(Yard yard)
+        {
+            return yard.Gaps.Count;
         }
 
         public static int CountForSale(Yard yard)
@@ -351,6 +383,8 @@ namespace HardEconomy
                     text.Append("L;").Append(pair.Key).Append(';').Append(listing.Id).Append(';').Append(Text(listing.Leaves)).Append(';')
                         .Append(listing.Hidden).Append(';').Append(listing.Prefab).Append('\n');
                 }
+                foreach (Gap gap in pair.Value.Gaps)
+                    text.Append("E;").Append(pair.Key).Append(';').Append(Text(gap.Since)).Append(';').Append(gap.Prefab).Append('\n');
             }
             return text.ToString();
         }
@@ -370,6 +404,8 @@ namespace HardEconomy
                 else if (parts[0] == "L" && parts.Length == 6 && long.TryParse(parts[1], out station)
                     && long.TryParse(parts[2], out id) && Number(parts[3], out leaves) && int.TryParse(parts[4], out hidden))
                     GetOrAdd(station).Listings.Add(new Listing { Id = id, Leaves = leaves, Hidden = hidden, Prefab = parts[5] });
+                else if (parts[0] == "E" && parts.Length == 4 && long.TryParse(parts[1], out station) && Number(parts[2], out leaves))
+                    GetOrAdd(station).Gaps.Add(new Gap { Since = leaves, Prefab = parts[3] });
             }
         }
 

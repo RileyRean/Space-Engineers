@@ -41,6 +41,7 @@ not run in the game yet.
   into a shipyard. It has about 40 ships for sale at a time, more than twice as many as other stations: the ones other
   stations sell, cargo ships, drifting ships, drones and pirate ships, modded ones included. A ship nobody buys leaves
   after 8 hours of play and another takes its place, so in time every one comes up.
+  The place of a ship that was bought stays empty for 24 hours of play, so buying ships drains a shipyard.
   Only ships that work at that location are sold. Prices follow the preset and include any cargo on board. Type
   `/shipyard` to find the nearest ones.
 

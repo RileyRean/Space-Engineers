@@ -35,6 +35,7 @@ namespace HardEconomy
         string stationTypes = "Builder,Military,Pirate";
         int stockSize = 40;
         float stockHours = 8f;
+        float soldHours = 24f;
         int mostBlocks = 2500;
         string leaveOut = "";
 
@@ -59,7 +60,7 @@ namespace HardEconomy
                 return;
 
             catalog = new ShipCatalog(AuctionSession.FactionTypes(), Split(leaveOut), mostBlocks);
-            shipyards = new ShipyardList(catalog, Split(stationTypes), stockSize, stockHours, new Random());
+            shipyards = new ShipyardList(catalog, Split(stationTypes), stockSize, stockHours, soldHours, new Random());
             string saved;
             if (MyAPIGateway.Utilities.GetVariable<string>(SaveId, out saved) && saved != null)
                 shipyards.Load(saved);
@@ -212,7 +213,7 @@ namespace HardEconomy
             List<ShipyardList.Yard> found = Nearest(player);
             if (found.Count == 0 || Vector3D.Distance(found[0].Station.Position, player.GetPosition()) > NearStation)
                 return "Go to a shipyard first.";
-            shipyards.Clear(found[0]);
+            shipyards.Restock(found[0]);
             Save();
             return "New ships are ready in a few seconds. Close and reopen the store.";
         }
@@ -224,19 +225,20 @@ namespace HardEconomy
 
         string Report()
         {
-            int count = 0, filled = 0, ships = 0;
+            int count = 0, filled = 0, ships = 0, gaps = 0;
             foreach (ShipyardList.Yard yard in shipyards.Active)
             {
                 count++;
                 int here = ShipyardList.CountForSale(yard);
                 ships += here;
+                gaps += ShipyardList.CountGaps(yard);
                 if (here >= stockSize)
                     filled++;
             }
             int space = catalog.Ships.FindAll(ship => ship.Space).Count;
             return "Ships that can be sold: " + catalog.Ships.Count + " (" + space + " in space), " + catalog.Skipped.Count + " skipped"
                 + (catalog.Ready ? "" : "\n" + Reading())
-                + "\nShipyards: " + count + ", " + filled + " with a full stock, " + ships + " ships for sale"
+                + "\nShipyards: " + count + ", " + filled + " with a full stock, " + ships + " ships for sale, " + gaps + " places empty after a sale"
                 + "\nA shipyard gets its ships when a player first comes near."
                 + "\nSince loading: " + shipyards.Sold + " sold, " + shipyards.Expired + " replaced, " + shipyards.Refused + " refused by the game";
         }
@@ -320,6 +322,7 @@ namespace HardEconomy
                 stationTypes = ini.Get(Section, "StationTypes").ToString(stationTypes);
                 stockSize = Math.Max(1, Math.Min(300, ini.Get(Section, "StockSize").ToInt32(stockSize)));
                 stockHours = Math.Max(0.1f, Math.Min(10000f, ini.Get(Section, "StockHours").ToSingle(stockHours)));
+                soldHours = Math.Max(0f, Math.Min(10000f, ini.Get(Section, "SoldHours").ToSingle(soldHours)));
                 mostBlocks = Math.Max(1, ini.Get(Section, "MostBlocks").ToInt32(mostBlocks));
                 leaveOut = ini.Get(Section, "LeaveOut").ToString(leaveOut);
             }
@@ -335,6 +338,9 @@ namespace HardEconomy
             ini.SetComment(Section, "StockSize", "How many different ships a shipyard has for sale at the same time.");
             ini.Set(Section, "StockHours", stockHours);
             ini.SetComment(Section, "StockHours", "Hours of play until a ship that nobody bought is replaced by another one.");
+            ini.Set(Section, "SoldHours", soldHours);
+            ini.SetComment(Section, "SoldHours",
+                "Hours of play until another ship takes the place of one that was bought. 0 = right away.");
             ini.Set(Section, "MostBlocks", mostBlocks);
             ini.SetComment(Section, "MostBlocks", "Ships with more blocks are not sold. Big ones make the game stutter when they appear.");
             ini.Set(Section, "LeaveOut", leaveOut);
