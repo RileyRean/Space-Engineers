@@ -181,7 +181,6 @@ namespace HardEconomy
             var cargo = block as MyObjectBuilder_CargoContainer;
             if (cargo != null)
             {
-                special = special ?? AddInventory(cargo.Inventory, ref value);
                 special = special ?? AddLoot(cargo.ContainerType, ref value);
             }
             return special;
