@@ -44,6 +44,22 @@ namespace HardEconomy
         static readonly string[] KindNames = { "mission wreck", "damaged station ship", "damaged drifting ship", "damaged captured ship", "crate" };
         static readonly int[] KindShares = { 35, 25, 15, 15, 10 }; // how often each kind comes up, in percent
 
+        // What makes some lots worth waiting for.
+        public enum Extra
+        {
+            None,
+            Bargain,  // starts far below the usual price
+            WellKept, // hardly damaged
+            Cargo     // may have valuable cargo, and nobody knows before it is delivered
+        }
+
+        // What is in a sealed cargo hold: the chance in percent, and the value compared with the ship's own parts.
+        static readonly int[] CargoChances = { 40, 35, 20, 5 };
+        static readonly double[] CargoShares = { 0, 0.4, 1.5, 4 };
+        static readonly string[] CargoItems = { "Silver", "Gold", "Platinum", "Uranium" };
+        const double CargoVolume = 0.1; // cubic metres, fits in the smallest container
+        const int WellKeptPercent = 80;   // less means that it was a wreck from the start
+
         // Something that can be auctioned. Its ship file is only read when it is picked, because there are many.
         public class Source
         {
@@ -60,17 +76,19 @@ namespace HardEconomy
             public string Title;
             public Kind Kind;
             public int Seed;
+            public Extra Extra;
             public int Blocks;
             public bool LargeGrid;
             public long PartsValue;  // base value of the parts still in it, or of the crate and its items
             public int PartsPercent; // compared with the same blocks fully built
             public double Radius;
             public bool Cockpit;
+            public bool Hold;        // has a cargo container
             public int Items;        // in a crate
 
             public string KindName
             {
-                get { return NameOf(Kind); }
+                get { return Extra == Extra.WellKept ? NameOf(Kind).Replace("damaged ", "") : NameOf(Kind); }
             }
 
             public string Details
@@ -172,22 +190,26 @@ namespace HardEconomy
         };
 
         // A seed of 0 means as it is. Auctions from before seeds existed have 0 as well.
-        public Wreck Get(string prefab, int seed)
+        public Wreck Get(string prefab, int seed, Extra extra = Extra.None)
         {
             foreach (Source source in All)
             {
                 if (source.Prefab.Equals(prefab, StringComparison.OrdinalIgnoreCase))
-                    return Get(source, seed);
+                    return Get(source, seed, extra);
             }
             return null;
         }
 
-        Wreck Get(Source source, int seed)
+        Wreck Get(Source source, int seed, Extra extra)
         {
-            string key = source.Prefab + "/" + seed;
+            string key = source.Prefab + "/" + seed + "/" + (int)extra;
             Wreck wreck;
             if (!examined.TryGetValue(key, out wreck))
-                examined[key] = wreck = source.Kind == Kind.Crate ? Pack(source, seed) : Examine(source, seed);
+            {
+                examined[key] = wreck = source.Kind == Kind.Crate ? Pack(source, seed) : Examine(source, seed, extra);
+                if (wreck != null)
+                    wreck.Extra = extra;
+            }
             return wreck;
         }
 
@@ -232,7 +254,66 @@ namespace HardEconomy
         // A lot with fresh damage or contents, or null when this cannot be auctioned.
         public Wreck Test(Source source, Random random)
         {
-            return Get(source, source.Kind == Kind.MissionWreck ? 0 : random.Next(1, int.MaxValue));
+            return Get(source, source.Kind == Kind.MissionWreck ? 0 : random.Next(1, int.MaxValue), Extra.None);
+        }
+
+        // The same lot as something special, or null when it is not suited for that.
+        public Wreck With(Wreck wreck, Extra extra)
+        {
+            bool whole = wreck.Kind != Kind.MissionWreck && wreck.Kind != Kind.Crate;
+            if (extra == Extra.WellKept && !whole || extra == Extra.Cargo && (!whole || !wreck.Hold || CargoTypes().Count == 0))
+                return null;
+            Wreck special = Get(wreck.Prefab, wreck.Seed, extra);
+            return extra == Extra.WellKept && special.PartsPercent < WellKeptPercent ? null : special;
+        }
+
+        // What everything in it is worth on average, before shop prices. A sealed hold counts with its average,
+        // so the price says nothing about what is really inside.
+        public static double AverageValue(Wreck wreck)
+        {
+            double cargo = 0;
+            for (int i = 0; i < CargoChances.Length && wreck.Extra == Extra.Cargo; i++)
+                cargo += CargoChances[i] / 100.0 * CargoShares[i];
+            return wreck.PartsValue * (1 + cargo);
+        }
+
+        // Fixed by the seed, like the damage. Returns 0 for an empty hold.
+        public int CargoOf(Wreck wreck, out MyPhysicalItemDefinition item)
+        {
+            item = null;
+            if (wreck.Extra != Extra.Cargo)
+                return 0;
+            var random = new Random(wreck.Seed / 2 + 1); // not the same numbers as the damage
+            int roll = random.Next(100), size = 0;
+            while (size < CargoChances.Length - 1 && roll >= CargoChances[size])
+                roll -= CargoChances[size++];
+            double wanted = wreck.PartsValue * CargoShares[size];
+            List<MyPhysicalItemDefinition> types = CargoTypes();
+            if (wanted <= 0 || types.Count == 0)
+                return 0;
+
+            // Cheaper metals would not fit when the value is high.
+            List<MyPhysicalItemDefinition> fitting = types.FindAll(t => wanted / PriceOf(t.Id) * t.Volume <= CargoVolume);
+            if (fitting.Count == 0)
+            {
+                types.Sort((a, b) => (PriceOf(b.Id) / b.Volume).CompareTo(PriceOf(a.Id) / a.Volume));
+                fitting.Add(types[0]);
+            }
+            item = fitting[random.Next(fitting.Count)];
+            return (int)Math.Max(1, Math.Min(wanted / PriceOf(item.Id), CargoVolume / item.Volume));
+        }
+
+        List<MyPhysicalItemDefinition> CargoTypes()
+        {
+            var types = new List<MyPhysicalItemDefinition>();
+            foreach (string name in CargoItems)
+            {
+                MyPhysicalItemDefinition item;
+                if (MyDefinitionManager.Static.TryGetDefinition(MyDefinitionId.Parse("MyObjectBuilder_Ingot/" + name), out item)
+                    && item.Volume > 0 && PriceOf(item.Id) > 0)
+                    types.Add(item);
+            }
+            return types;
         }
 
         static bool IsOnGround(IMyFactionStation station)
@@ -242,9 +323,9 @@ namespace HardEconomy
 
         // ---------------------------------------------------------------- what a lot is worth
 
-        Wreck Examine(Source source, int seed)
+        Wreck Examine(Source source, int seed, Extra extra)
         {
-            MyObjectBuilder_CubeGrid[] grids = GridsOf(source.Prefab, seed);
+            MyObjectBuilder_CubeGrid[] grids = GridsOf(source.Prefab, seed, extra);
             if (grids == null)
                 return null;
 
@@ -270,6 +351,7 @@ namespace HardEconomy
                     gyro |= name.Contains("Gyro");
                     wheels |= name.Contains("Suspension");
                     wreck.Cockpit |= name.Contains("Cockpit");
+                    wreck.Hold |= name.Contains("CargoContainer");
                     thrust |= name.Contains("Thrust");
                     air |= name.Contains("Thrust") && (name.Contains("Atmospheric") || name.Contains("Hydrogen"));
                     space |= name.Contains("Thrust") && !name.Contains("Atmospheric");
@@ -324,7 +406,7 @@ namespace HardEconomy
         }
 
         // The ship as the game describes it, or a damaged copy.
-        static MyObjectBuilder_CubeGrid[] GridsOf(string prefab, int seed)
+        static MyObjectBuilder_CubeGrid[] GridsOf(string prefab, int seed, Extra extra)
         {
             MyPrefabDefinition definition = MyDefinitionManager.Static.GetPrefabDefinition(prefab);
             if (definition == null || definition.CubeGrids == null || definition.CubeGrids.Length == 0)
@@ -335,13 +417,13 @@ namespace HardEconomy
             var grids = new MyObjectBuilder_CubeGrid[definition.CubeGrids.Length];
             for (int i = 0; i < grids.Length; i++)
                 grids[i] = (MyObjectBuilder_CubeGrid)definition.CubeGrids[i].Clone();
-            Damage(grids, new Random(seed));
+            Damage(grids, new Random(seed), extra == Extra.WellKept);
             return grids;
         }
 
         // One to three hits take parts out of the blocks around them, and everything else is a little worn.
-        // No block is removed completely, because the ship could fall apart.
-        static void Damage(MyObjectBuilder_CubeGrid[] grids, Random random)
+        // No block is removed completely, because the ship could fall apart. A well kept ship only has a little wear.
+        static void Damage(MyObjectBuilder_CubeGrid[] grids, Random random, bool wellKept)
         {
             double state = 0;
             int blocks = 0;
@@ -364,13 +446,13 @@ namespace HardEconomy
                 float cell = grid.GridSizeEnum == MyCubeSize.Large ? 2.5f : 0.5f;
                 double reach = Math.Max(cell * 2, (high - low).Length() * 0.35);
 
-                var hits = new Vector3[random.Next(1, 4)];
+                var hits = new Vector3[wellKept ? 0 : random.Next(1, 4)];
                 for (int i = 0; i < hits.Length; i++)
                     hits[i] = PositionOf(grid.CubeBlocks[random.Next(grid.CubeBlocks.Count)], cell);
 
                 foreach (MyObjectBuilder_CubeBlock block in grid.CubeBlocks)
                 {
-                    double built = 1 - random.NextDouble() * 0.3;
+                    double built = 1 - random.NextDouble() * (wellKept ? 0.1 : 0.3);
                     foreach (Vector3 hit in hits)
                         built -= Math.Max(0, 1 - (PositionOf(block, cell) - hit).Length() / reach);
                     block.BuildPercent = Math.Min(block.BuildPercent, (float)Math.Max(0.1, built));
@@ -547,7 +629,11 @@ namespace HardEconomy
                     return "The ship could not be placed. Please try again.";
                 Prepare(grids, owner.IdentityId, planet != null, spot, up);
                 if (wreck.Kind == Kind.Crate)
-                    Fill(grids[0], wreck);
+                    Fill(grids, MyDefinitionId.Parse(wreck.Prefab.Substring(Crate.Length)), wreck.Items);
+                MyPhysicalItemDefinition cargo;
+                int amount = CargoOf(wreck, out cargo);
+                if (amount > 0)
+                    Fill(grids, cargo.Id, amount);
                 done(spot);
                 return null;
             }
@@ -570,7 +656,7 @@ namespace HardEconomy
         // Builds a damaged ship or a crate. The game's own prefab spawner cannot do that.
         static void Create(Wreck wreck, Vector3D position, Vector3D forward, Vector3D up, long owner, List<IMyCubeGrid> created)
         {
-            MyObjectBuilder_CubeGrid[] grids = wreck.Kind == Kind.Crate ? CrateGrid() : GridsOf(wreck.Prefab, wreck.Seed);
+            MyObjectBuilder_CubeGrid[] grids = wreck.Kind == Kind.Crate ? CrateGrid() : GridsOf(wreck.Prefab, wreck.Seed, wreck.Extra);
             if (grids == null)
                 return;
 
@@ -624,14 +710,25 @@ namespace HardEconomy
             return new[] { grid };
         }
 
-        static void Fill(IMyCubeGrid grid, Wreck wreck)
+        // Into the biggest cargo container.
+        static void Fill(List<IMyCubeGrid> grids, MyDefinitionId id, int amount)
         {
-            var id = (SerializableDefinitionId)MyDefinitionId.Parse(wreck.Prefab.Substring(Crate.Length));
-            var item = (MyObjectBuilder_PhysicalObject)MyObjectBuilderSerializer.CreateNewObject(id);
+            var item = (MyObjectBuilder_PhysicalObject)MyObjectBuilderSerializer.CreateNewObject((SerializableDefinitionId)id);
+            IMyInventory biggest = null;
             var blocks = new List<IMySlimBlock>();
-            grid.GetBlocks(blocks, b => b.FatBlock != null && b.FatBlock.HasInventory);
-            if (blocks.Count > 0)
-                blocks[0].FatBlock.GetInventory(0).AddItems(wreck.Items, item);
+            foreach (IMyCubeGrid grid in grids)
+            {
+                blocks.Clear();
+                grid.GetBlocks(blocks, b => b.FatBlock is IMyCargoContainer);
+                foreach (IMySlimBlock block in blocks)
+                {
+                    IMyInventory inventory = block.FatBlock.GetInventory(0);
+                    if (inventory != null && (biggest == null || (double)inventory.MaxVolume > (double)biggest.MaxVolume))
+                        biggest = inventory;
+                }
+            }
+            if (biggest != null)
+                biggest.AddItems(amount, item);
         }
 
         static void Prepare(List<IMyCubeGrid> grids, long owner, bool onGround, Vector3D spot, Vector3D up)

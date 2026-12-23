@@ -34,8 +34,11 @@ namespace HardEconomy
         const int SecondsPerSave = 10;
         const int SecondsPerBoard = 10; // corrects the clocks on the LCD screens
         const int FirstAuctionAfter = 300; // seconds, in a world that never had one
+        const int PauseBetweenStarts = 20; // reading ship files takes a moment, so not all at once
         const int RetryAfter = 60;
-        const int NearbyStations = 5;
+        const int NearbyStations = 8;
+        const int ClosestStations = 2; // one auction is always at one of these
+        const int MostTries = 8;       // to find a lot that suits what makes it special
         const double ClaimDistance = 1000;
         const int HostileReputation = -500;
         const int SecondsPerDelivery = 15; // between attempts to place a ship
@@ -45,8 +48,10 @@ namespace HardEconomy
 
         // Settings
         bool enabled = true;
-        float hoursBetween = 2f;
-        float durationMinutes = 30f;
+        int auctionsAtOnce = 4;
+        float minutesBetween = 45f;
+        int shipsPerPlayer = 2;
+        int specialChance = 35;
         float startPriceShare = 0.6f;
         int npcBidders = 2;
 
@@ -55,7 +60,6 @@ namespace HardEconomy
         AuctionHouse house;
 
         readonly HashSet<long> delivering = new HashSet<long>();
-        readonly Dictionary<long, int> attempts = new Dictionary<long, int>(); // player, failed deliveries
 
         bool isServer, hooked, ready, greeted;
         int ticks, seconds;
@@ -77,7 +81,7 @@ namespace HardEconomy
             if (!isServer)
                 return;
 
-            house = new AuctionHouse(Pay, Notify, OnWon, random) { SecondsToNext = FirstAuctionAfter };
+            house = new AuctionHouse(Pay, Notify, OnWon, random) { SecondsToNext = FirstAuctionAfter, ShipsPerPlayer = shipsPerPlayer };
             string saved;
             if (MyAPIGateway.Utilities.GetVariable<string>(SaveId, out saved) && !house.Load(saved))
                 Log("Could not read the saved auction, starting fresh.");
@@ -92,6 +96,7 @@ namespace HardEconomy
         protected override void UnloadData()
         {
             AuctionBoard.Current = null;
+            AuctionApp.Forget();
             if (!hooked)
                 return;
             MyAPIGateway.Utilities.MessageEntered -= OnChat;
@@ -129,9 +134,10 @@ namespace HardEconomy
             if (enabled && players.Count > 0) // the clock stops while nobody is playing
             {
                 house.Tick();
-                if (!house.Live && house.SecondsToNext <= 0)
+                if (house.Lots.Count < auctionsAtOnce && house.SecondsToNext <= 0)
                 {
-                    string problem = StartAuction(players[random.Next(players.Count)], NearbyStations);
+                    house.SecondsToNext = PauseBetweenStarts;
+                    string problem = StartAuction(players[random.Next(players.Count)], null);
                     if (problem != null)
                     {
                         Log("No auction: " + problem);
@@ -153,44 +159,104 @@ namespace HardEconomy
         // Runs for every player, at the moment the game reads the mouse.
         public override void HandleInput()
         {
-            string bid = AuctionApp.ReadClick();
-            if (bid != null)
-                SendCommand(bid);
+            string command = AuctionApp.ReadInput();
+            if (command != null)
+                SendCommand(command);
         }
 
         // ---------------------------------------------------------------- running auctions
 
-        string StartAuction(IMyPlayer near, int choices)
+        // wanted is null for whatever comes up.
+        string StartAuction(IMyPlayer near, AuctionWrecks.Extra? wanted)
         {
             List<IMyFactionStation> stations = StationsNear(near);
             if (stations.Count == 0)
                 return "found no friendly or neutral station.";
 
-            IMyFactionStation station = stations[random.Next(Math.Min(choices, stations.Count))];
-            AuctionWrecks.Wreck wreck = wrecks.Pick(station, random);
+            IMyFactionStation station = PickStation(stations);
+            AuctionWrecks.Wreck wreck = PickWreck(station, wanted ?? RollExtra());
             if (wreck == null)
                 return "found nothing to auction.";
 
-            house.Start(wreck.Prefab, wreck.Seed, wreck.Title, station.Id, StartPriceOf(wreck), (int)(durationMinutes * 60), npcBidders);
-            house.SecondsToNext = (int)(hoursBetween * 3600);
-            Log("New auction: " + wreck.Title + " (" + wreck.KindName + ") at " + station.Name + ", starting at " + AuctionHouse.Money(house.StartPrice) + ".");
+            // Each one runs longer than the ones before it, so they end one after another.
+            int length = (int)(minutesBetween * 60 * (house.Lots.Count + 1));
+            AuctionLot lot = house.Start(wreck, station.Id, StartPriceOf(wreck), WorthOf(wreck), length, npcBidders);
+            Log("New auction: " + wreck.Title + " (" + wreck.KindName + ", " + wreck.Extra + ") at " + station.Name + ", starting at " + AuctionHouse.Money(lot.StartPrice) + ".");
             SaveState();
             return null;
         }
 
+        // One auction is close by, and the others are spread over the stations around it.
+        IMyFactionStation PickStation(List<IMyFactionStation> nearestFirst)
+        {
+            List<IMyFactionStation> closest = nearestFirst.GetRange(0, Math.Min(ClosestStations, nearestFirst.Count));
+            List<IMyFactionStation> choices = closest.Exists(HasAuction)
+                ? nearestFirst.GetRange(0, Math.Min(NearbyStations, nearestFirst.Count))
+                : closest;
+            List<IMyFactionStation> free = choices.FindAll(s => !HasAuction(s));
+            if (free.Count > 0)
+                choices = free;
+            return choices[random.Next(choices.Count)];
+        }
+
+        bool HasAuction(IMyFactionStation station)
+        {
+            return house.Lots.Exists(lot => lot.StationId == station.Id);
+        }
+
+        AuctionWrecks.Extra RollExtra()
+        {
+            if (random.Next(100) >= specialChance)
+                return AuctionWrecks.Extra.None;
+            int roll = random.Next(100);
+            return roll < 40 ? AuctionWrecks.Extra.Bargain : roll < 70 ? AuctionWrecks.Extra.WellKept : AuctionWrecks.Extra.Cargo;
+        }
+
+        AuctionWrecks.Wreck PickWreck(IMyFactionStation station, AuctionWrecks.Extra extra)
+        {
+            AuctionWrecks.Wreck wreck = null;
+            for (int i = 0; i < MostTries; i++)
+            {
+                wreck = wrecks.Pick(station, random);
+                if (wreck == null || extra == AuctionWrecks.Extra.None)
+                    return wreck;
+                AuctionWrecks.Wreck special = wrecks.With(wreck, extra);
+                // With generous settings the resale limit leaves no room for bargains.
+                if (special != null && (extra != AuctionWrecks.Extra.Bargain || StartPriceOf(special) < StartPriceOf(wreck) * 0.75))
+                    return special;
+            }
+            return wreck;
+        }
+
+        // What a shop would charge for everything in it.
+        long WorthOf(AuctionWrecks.Wreck wreck)
+        {
+            double shop, bestSale;
+            ReadPriceLevels(out shop, out bestSale);
+            return (long)(AuctionWrecks.AverageValue(wreck) * shop);
+        }
+
         // A share of what a shop charges for the same parts, but always above what those parts could sell for.
-        // Crates hold goods that are ready to use, so they are never cheaper than in a shop.
+        // Crates hold goods that are ready to use, so they are not cheaper than in a shop, unless they are a bargain.
         long StartPriceOf(AuctionWrecks.Wreck wreck)
         {
-            double shop = 0, bestSale = 0;
+            double shop, bestSale;
+            ReadPriceLevels(out shop, out bestSale);
+            double share = wreck.Kind == AuctionWrecks.Kind.Crate ? Math.Max(1, startPriceShare) : startPriceShare;
+            if (wreck.Extra == AuctionWrecks.Extra.Bargain)
+                share /= 2;
+            return (long)(AuctionWrecks.AverageValue(wreck) * Math.Max(shop * share, bestSale * 1.25));
+        }
+
+        static void ReadPriceLevels(out double shop, out double bestSale)
+        {
+            shop = bestSale = 0;
             foreach (MyFactionTypeDefinition type in FactionTypes())
             {
                 shop = Math.Max(shop, type.OfferPriceStartingMultiplier);
                 // Twice the starting price covers places where a scarce item pays extra.
                 bestSale = Math.Max(bestSale, Math.Max(type.OrderPriceOverMinimumMultiplier, 2 * type.OrderPriceStartingMultiplier));
             }
-            double share = wreck.Kind == AuctionWrecks.Kind.Crate ? Math.Max(1, startPriceShare) : startPriceShare;
-            return (long)(wreck.PartsValue * Math.Max(shop * share, bestSale * 1.25));
         }
 
         static void Pay(long player, long amount)
@@ -201,22 +267,22 @@ namespace HardEconomy
         void OnWon(AuctionHouse.Claim claim)
         {
             IMyFactionStation station = FindStation(claim.StationId);
-            AuctionWrecks.Wreck wreck = wrecks.Get(claim.Wreck, claim.Seed);
+            AuctionWrecks.Wreck wreck = wrecks.Get(claim.Wreck, claim.Seed, claim.Extra);
             string name = wreck == null ? "the auction" : wreck.Title;
-            Notify(claim.Player, "You won " + name + " for " + AuctionHouse.Money(house.HighBid) + "!"
+            Notify(claim.Player, "You won " + name + " for " + AuctionHouse.Money(claim.Paid) + "!"
                 + (station == null ? "" : " Fly to " + station.Name + ", marked on your HUD. It is placed there when you arrive."));
             if (station != null)
                 AddGps(claim.Player, "Auction: pick up " + name, station.Position);
             SaveState();
         }
 
-        string Bid(IMyPlayer player, long amount)
+        string Bid(IMyPlayer player, int lot, long amount)
         {
             long balance;
             if (!player.TryGetBalanceInfo(out balance) || balance < amount)
                 return "You need " + AuctionHouse.Money(amount) + " for that bid.";
 
-            string problem = house.Bid(player.IdentityId, player.DisplayName, amount, amount);
+            string problem = house.Bid(lot, player.IdentityId, player.DisplayName, amount);
             if (problem != null)
                 return problem;
 
@@ -230,37 +296,39 @@ namespace HardEconomy
         {
             foreach (IMyPlayer player in players)
             {
-                AuctionHouse.Claim claim = house.FindClaim(player.IdentityId);
-                if (claim == null || player.Character == null || delivering.Contains(player.IdentityId))
+                if (player.Character == null || delivering.Contains(player.IdentityId))
                     continue;
 
-                IMyFactionStation station = FindStation(claim.StationId);
-                AuctionWrecks.Wreck wreck = wrecks.Get(claim.Wreck, claim.Seed);
-                if (station == null || wreck == null)
-                    Refund(claim, "The " + (station == null ? "station" : "ship") + " you won at an auction no longer exists.");
-                else if (Vector3D.Distance(player.GetPosition(), station.Position) <= ClaimDistance)
+                AuctionHouse.Claim next = null;
+                foreach (AuctionHouse.Claim claim in house.Claims.FindAll(c => c.Player == player.IdentityId))
                 {
-                    string problem = Deliver(wreck, station, player, claim);
-                    if (problem != null)
-                        DeliveryFailed(claim, problem);
+                    IMyFactionStation station = FindStation(claim.StationId);
+                    if (station == null || wrecks.Get(claim.Wreck, claim.Seed, claim.Extra) == null)
+                        Refund(claim, "The " + (station == null ? "station" : "ship") + " you won at an auction no longer exists.");
+                    else if (Vector3D.Distance(player.GetPosition(), station.Position) <= ClaimDistance
+                        && (next == null || claim.FailedDeliveries < next.FailedDeliveries))
+                        next = claim;
                 }
+                if (next == null)
+                    continue;
+
+                string problem = Deliver(wrecks.Get(next.Wreck, next.Seed, next.Extra), FindStation(next.StationId), player, next);
+                if (problem != null)
+                    DeliveryFailed(next, problem);
             }
         }
 
         void DeliveryFailed(AuctionHouse.Claim claim, string problem)
         {
-            int failed;
-            attempts.TryGetValue(claim.Player, out failed);
-            attempts[claim.Player] = ++failed;
-            if (failed >= MostAttempts)
+            claim.FailedDeliveries++;
+            if (claim.FailedDeliveries >= MostAttempts)
                 Refund(claim, "What you won could not be placed.");
-            else if (failed == 1)
+            else if (claim.FailedDeliveries == 1)
                 Notify(claim.Player, problem + " Stay near the station, it is tried again every few seconds.");
         }
 
         void Refund(AuctionHouse.Claim claim, string reason)
         {
-            attempts.Remove(claim.Player);
             house.Claims.Remove(claim);
             Pay(claim.Player, claim.Paid);
             Notify(claim.Player, reason + " You got your money back.");
@@ -285,15 +353,25 @@ namespace HardEconomy
                 }
                 if (claim != null)
                     house.Claims.Remove(claim);
-                attempts.Remove(id);
                 AddGps(id, "Auction: " + wreck.Title, spot.Value);
-                Reply(player, Chat(wreck.Title + " is yours. It is outside the safe zone, marked on your HUD."));
+                Reply(player, Chat(wreck.Title + " is yours. It is outside the safe zone, marked on your HUD." + CargoReport(wreck)));
                 SaveState();
             });
 
             if (problem != null)
                 delivering.Remove(id);
             return problem;
+        }
+
+        string CargoReport(AuctionWrecks.Wreck wreck)
+        {
+            if (wreck.Extra != AuctionWrecks.Extra.Cargo)
+                return "";
+            MyPhysicalItemDefinition item;
+            int amount = wrecks.CargoOf(wreck, out item);
+            return amount == 0
+                ? " The sealed hold turned out to be empty."
+                : " In the hold: " + amount.ToString("#,0", CultureInfo.InvariantCulture) + " kg of " + item.DisplayNameText + "!";
         }
 
         internal static List<MyFactionTypeDefinition> FactionTypes()
@@ -351,41 +429,47 @@ namespace HardEconomy
             var board = new AuctionBoard
             {
                 Enabled = enabled,
-                Live = house.Live,
                 LastSale = house.LastSale,
-                SecondsLeft = house.SecondsLeft,
-                SecondsToNext = Math.Max(0, house.SecondsToNext)
+                SecondsToNext = Math.Max(0, house.SecondsToNext),
+                ShipsPerPlayer = shipsPerPlayer
             };
             foreach (AuctionHouse.Claim claim in house.Claims)
                 board.Winners.Add(claim.Player);
 
-            if (house.Live)
+            foreach (AuctionLot running in house.Lots)
             {
-                board.Title = house.WreckTitle;
-                board.HighBid = house.HighBid;
-                board.NextBid = house.NextBid;
-                board.Leader = house.Leader;
-                board.LeaderName = house.LeaderName;
-                board.Duration = (int)(durationMinutes * 60);
+                var lot = new AuctionBoard.Lot
+                {
+                    Id = running.Id,
+                    Title = running.Title,
+                    Extra = running.Extra,
+                    HighBid = running.HighBid,
+                    NextBid = running.NextBid,
+                    Leader = running.Leader,
+                    LeaderName = running.LeaderName,
+                    Duration = running.Duration,
+                    SecondsLeft = running.SecondsLeft
+                };
+                board.Lots.Add(lot);
 
-                AuctionWrecks.Wreck wreck = wrecks.Get(house.Wreck, house.Seed);
+                AuctionWrecks.Wreck wreck = wrecks.Get(running.Wreck, running.Seed, running.Extra);
                 if (wreck != null)
                 {
-                    board.Details = wreck.Details;
-                    board.Kind = wreck.KindName + (wreck.Cockpit || wreck.Kind == AuctionWrecks.Kind.Crate ? "" : ", no cockpit");
+                    lot.Details = wreck.Details;
+                    lot.Kind = wreck.KindName + (wreck.Cockpit || wreck.Kind == AuctionWrecks.Kind.Crate ? "" : ", no cockpit");
                 }
-                IMyFactionStation station = FindStation(house.StationId);
+                IMyFactionStation station = FindStation(running.StationId);
                 if (station != null)
                 {
-                    board.StationName = station.Name;
-                    board.X = station.Position.X;
-                    board.Y = station.Position.Y;
-                    board.Z = station.Position.Z;
+                    lot.StationName = station.Name;
+                    lot.X = station.Position.X;
+                    lot.Y = station.Position.Y;
+                    lot.Z = station.Position.Z;
                 }
             }
             AuctionBoard.Current = board;
 
-            string content = board.WithoutClocks(Separator);
+            string content = board.Write(Separator, false);
             if (content == sentBoard && seconds % SecondsPerBoard != 0)
                 return;
             sentBoard = content;
@@ -461,10 +545,19 @@ namespace HardEconomy
 
             if (command == "hello")
                 return Greeting(player);
-            if (command == "bid") // sent by the LCD app
+            if (command == "bid") // sent by the LCD app: the auction and the amount
             {
+                int lot;
                 long amount;
-                return long.TryParse(argument, NumberStyles.None, CultureInfo.InvariantCulture, out amount) ? ChatOrNothing(Bid(player, amount)) : null;
+                return words.Length == 3 && int.TryParse(argument, out lot)
+                    && long.TryParse(words[2], NumberStyles.None, CultureInfo.InvariantCulture, out amount)
+                    ? ChatOrNothing(Bid(player, lot, amount))
+                    : null;
+            }
+            if (command == "aim") // sent by the LCD app
+            {
+                AuctionApp.TakeLeftClick(player.IdentityId, argument == "on");
+                return null;
             }
 
             bool admin = player.PromoteLevel >= MyPromoteLevel.Admin;
@@ -472,15 +565,30 @@ namespace HardEconomy
             {
                 if (!enabled)
                     return Chat("Auctions are switched off in " + FileName + ".");
-                if (house.Live)
-                    return Chat("An auction is already running. End it with /auction finish.");
-                return Chat(StartAuction(player, 1) ?? "Started: " + house.WreckTitle + ". Look at an LCD with the Vrakro app.");
+                if (house.Lots.Count >= auctionsAtOnce)
+                    return Chat("All " + auctionsAtOnce + " auctions are running. End one with /auction finish.");
+                string problem = StartAuction(player, ExtraFrom(argument));
+                if (problem != null)
+                    return Chat(problem);
+                AuctionLot started = house.Lots[house.Lots.Count - 1];
+                return Chat("Started: " + started.Title + (started.Extra == AuctionWrecks.Extra.None ? "" : " (" + started.Extra + ")") + ". Look at an LCD with the Vrakro app.");
             }
             if (admin && command == "finish")
             {
-                if (!house.Live)
+                if (house.Lots.Count == 0)
                     return Chat("There is no auction right now.");
-                house.Finish();
+                int number;
+                if (argument == "all")
+                {
+                    while (house.Lots.Count > 0)
+                        house.Finish(house.Lots[0]);
+                }
+                else if (argument == "")
+                    house.Finish(house.Lots[0]);
+                else if (int.TryParse(argument, out number) && number >= 1 && number <= house.Lots.Count)
+                    house.Finish(house.Lots[number - 1]);
+                else
+                    return Chat("Type /auction finish 1 to " + house.Lots.Count + ", as numbered on the screen, or /auction finish all.");
                 SaveState();
                 return Chat("Ended. " + house.LastSale + ".");
             }
@@ -489,7 +597,18 @@ namespace HardEconomy
             if (admin && command == "wreck")
                 return ChatOrNothing(TestWreck(argument, player));
 
-            return Chat(LcdHint + (admin ? "\nAdmin: /auction start, /auction finish, /auction list, /auction wreck <number>." : ""));
+            return Chat(LcdHint + (admin ? "\nAdmin: /auction start [bargain, kept or cargo], /auction finish [number or all], /auction list, /auction wreck [number]." : ""));
+        }
+
+        static AuctionWrecks.Extra? ExtraFrom(string word)
+        {
+            switch (word)
+            {
+                case "bargain": return AuctionWrecks.Extra.Bargain;
+                case "kept": return AuctionWrecks.Extra.WellKept;
+                case "cargo": return AuctionWrecks.Extra.Cargo;
+                default: return null;
+            }
         }
 
         string TestWreck(string argument, IMyPlayer player)
@@ -526,9 +645,14 @@ namespace HardEconomy
             if (missed != null)
                 return Chat(missed);
 
-            AuctionHouse.Claim claim = house.FindClaim(player.IdentityId);
-            IMyFactionStation station = claim == null ? null : FindStation(claim.StationId);
-            return station == null ? null : Chat("What you won at an auction waits at " + station.Name + ". It is placed there when you arrive.");
+            var names = new List<string>();
+            foreach (AuctionHouse.Claim claim in house.Claims)
+            {
+                IMyFactionStation station = claim.Player == player.IdentityId ? FindStation(claim.StationId) : null;
+                if (station != null && !names.Contains(station.Name))
+                    names.Add(station.Name);
+            }
+            return names.Count == 0 ? null : Chat("What you won at an auction waits at " + string.Join(" and ", names) + ". It is placed there when you arrive.");
         }
 
         // About a player's own bids and wins. Kept for later when they are not playing.
@@ -562,8 +686,9 @@ namespace HardEconomy
 
             sendToOthers = false;
             string command = text.Substring(ChatCommand.Length).Trim();
-            // Bids only come from the LCD app.
-            SendCommand(command.StartsWith("bid", StringComparison.OrdinalIgnoreCase) ? "help" : command);
+            // These only come from the LCD app.
+            bool fromApp = command.StartsWith("bid", StringComparison.OrdinalIgnoreCase) || command.StartsWith("aim", StringComparison.OrdinalIgnoreCase);
+            SendCommand(fromApp ? "help" : command);
         }
 
         void SendCommand(string text)
@@ -649,8 +774,10 @@ namespace HardEconomy
                 }
 
                 enabled = ini.Get(Section, "Enabled").ToBoolean(enabled);
-                hoursBetween = Clamp(ini.Get(Section, "HoursBetween").ToSingle(hoursBetween), 0.1f, 1000f);
-                durationMinutes = Clamp(ini.Get(Section, "DurationMinutes").ToSingle(durationMinutes), 1f, 1440f);
+                auctionsAtOnce = (int)Clamp(ini.Get(Section, "AuctionsAtOnce").ToInt32(auctionsAtOnce), 1, 9);
+                minutesBetween = Clamp(ini.Get(Section, "MinutesBetween").ToSingle(minutesBetween), 1f, 1440f);
+                shipsPerPlayer = (int)Clamp(ini.Get(Section, "ShipsPerPlayer").ToInt32(shipsPerPlayer), 1, 100);
+                specialChance = (int)Clamp(ini.Get(Section, "SpecialChance").ToInt32(specialChance), 0, 100);
                 startPriceShare = Clamp(ini.Get(Section, "StartPriceShare").ToSingle(startPriceShare), 0f, 100f);
                 npcBidders = (int)Clamp(ini.Get(Section, "NpcBidders").ToInt32(npcBidders), 0, 4);
             }
@@ -658,13 +785,22 @@ namespace HardEconomy
             ini.Clear();
             ini.Set(Section, "Enabled", enabled);
             ini.SetComment(Section, "Enabled", "Wreck auctions on or off. Reload the world after changing anything here.");
-            ini.Set(Section, "HoursBetween", hoursBetween);
-            ini.SetComment(Section, "HoursBetween", "Hours of play from the start of one auction to the start of the next.");
-            ini.Set(Section, "DurationMinutes", durationMinutes);
+            ini.Set(Section, "AuctionsAtOnce", auctionsAtOnce);
+            ini.SetComment(Section, "AuctionsAtOnce", "How many auctions run at the same time, 1 to 9.");
+            ini.Set(Section, "MinutesBetween", minutesBetween);
+            ini.SetComment(Section, "MinutesBetween",
+                "One auction ends and a new one starts about this often, in minutes of play.\n"
+                + "Each auction runs for this time multiplied by AuctionsAtOnce, so 4 x 45 minutes is 3 hours.");
+            ini.Set(Section, "ShipsPerPlayer", shipsPerPlayer);
+            ini.SetComment(Section, "ShipsPerPlayer", "The most a player can have at a time, counting highest bids and things not picked up yet.");
+            ini.Set(Section, "SpecialChance", specialChance);
+            ini.SetComment(Section, "SpecialChance",
+                "How many of 100 auctions are special: a bargain at half the usual starting price, a well kept ship,\n"
+                + "or a sealed cargo hold that can be empty or full of valuable metal.");
             ini.Set(Section, "StartPriceShare", startPriceShare);
             ini.SetComment(Section, "StartPriceShare",
                 "Starting price compared with what shops charge for the parts left in the ship. 0.6 = 60%.\n"
-                + "Crates never start below the shop price.\n"
+                + "Crates start at the shop price, or at half of it when they are a bargain.\n"
                 + "It never drops below what those parts could be sold for.");
             ini.Set(Section, "NpcBidders", npcBidders);
             ini.SetComment(Section, "NpcBidders", "The most NPCs that can bid in one auction, 0 to 4.");

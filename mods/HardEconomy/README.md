@@ -34,14 +34,18 @@ The rest compiles against the real game files and passes tests with stand-in gam
   demand as selling.
 - **Rarer tough bounties.** The better a bounty target pays, the rarer it is. In Hard, a target that pays 5 times
   as much comes up 5 times less often.
-- **Wreck auctions.** About every 2 hours of play, a station auctions one of about 245 things, modded ones
-  included: wrecks from the salvage missions, damaged ships that stations normally sell, damaged cargo ships and
-  drifting ships, captured drones and pirate ships, or a crate of components. Damage is different every time.
-  Crates never start below the shop price. Players see and bid on auctions only on
-  LCD screens. Outbid players get their money back and a message. What you win appears at the station when you fly there.
-- **Vrakro, the auction LCD app.** On any LCD, set *Content* to *Apps* and pick *Vrakro wreck auctions*. It shows the
-  wreck, the highest bid, the time left and the station. To bid, middle-click the screen from up to 5 m away, then
-  middle-click again to confirm the amount it shows. On a gamepad, press RB.
+- **Wreck auctions.** Four auctions run at the same time, at different stations around the players. One ends about
+  every 45 minutes of play and a new one starts. About 245 things can come up, modded ones included: wrecks from
+  the salvage missions, damaged ships that stations normally sell, damaged cargo ships and drifting ships, captured
+  drones and pirate ships, or a crate of components. Damage is different every time. Up to two NPCs bid too, and they
+  know what a ship is worth. Outbid players get their money back and a message. What you win appears at the station
+  when you fly there. A player can have two at a time, counting highest bids and what is not picked up yet.
+- **Special auctions.** About one in three is a bargain at half the usual starting price, a well kept ship that is hardly
+  damaged, or a ship with a sealed cargo hold. The hold is empty 40% of the time, and rarely it is worth more than the ship.
+- **Vrakro, the auction LCD app.** Players see and bid on auctions only on LCD screens. On any LCD, set *Content* to
+  *Apps* and pick *Vrakro wreck auctions*. With empty hands, left click the sides of the screen for the previous or next
+  auction, and the middle to bid. Click again to confirm. F still opens the panel's settings. Middle-click also works,
+  and on a gamepad it is RB.
 - **Shipyards.** Each builder, military and pirate faction that has stations turns one in space and one on a planet
   into a shipyard. It has about 40 ships for sale at a time, more than twice as many as other stations: the ones other
   stations sell, cargo ships, drifting ships, drones and pirate ships, modded ones included. A ship nobody buys leaves
@@ -61,7 +65,8 @@ The preset's buy multiplier covers everything stations sell, including ships, wh
 - `/shipyard` lists the three nearest shipyards and marks the first on your HUD, `/shipyard 2` marks the second.
 - Admins only: `/shipyard here` makes the station you are at a shipyard, or stops it, `/shipyard restock` changes all its
   ships, `/shipyard report` shows counters.
-- Admins only, for testing auctions: `/auction start`, `/auction finish`, `/auction list`, `/auction wreck <number>`.
+- Admins only, for testing auctions: `/auction start` (add `bargain`, `kept` or `cargo` to choose), `/auction finish`
+  (add a number or `all`), `/auction list`, `/auction wreck <number>`.
 
 ## Install
 
