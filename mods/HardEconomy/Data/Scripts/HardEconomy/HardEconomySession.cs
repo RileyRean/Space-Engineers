@@ -163,7 +163,14 @@ namespace HardEconomy
             float orderCap = def.OrderPriceOverMinimumMultiplier;
             int missions = def.MaxContractCount;
 
-            normalPrices[def.Id.SubtypeName] = new StationMarket.TypePrices { Order = orderStart, Offer = offerStart };
+            normalPrices[def.Id.SubtypeName] = new StationMarket.TypePrices
+            {
+                Order = orderStart,
+                Offer = offerStart,
+                OfferFloor = offerFloor,
+                Oxygen = def.MinimumOxygenPrice,
+                Hydrogen = def.MinimumHydrogenPrice,
+            };
             AddOrders(def);
 
             undo.Add(() =>

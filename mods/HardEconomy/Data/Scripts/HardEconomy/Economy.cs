@@ -65,6 +65,12 @@ namespace HardEconomy
                 missions.Check(queue[next]);
             }
 
+            if (market.SaveNow)
+            {
+                market.SaveNow = false;
+                Save();
+            }
+
             if (++recoveryTicks >= RecoveryTicks)
             {
                 double hours = recoveryTicks / (TicksPerSecond * 3600.0);

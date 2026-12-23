@@ -32,6 +32,8 @@ not run in the game yet.
   by buying *AUCTION: bid on the wreck* in a store's Buy tab, or with `/auction bid <amount>`. Outbid
   players get their money back. Winners collect at the station with `/auction claim`.
 
+The preset's buy multiplier covers everything stations sell, including ships, which the game prices separately.
+
 ## Chat commands
 
 - `/hardeconomy` shows the active preset.

@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using Sandbox.Definitions;
+using Sandbox.ModAPI;
 using VRage.Game;
 
 namespace HardEconomy
@@ -18,6 +20,9 @@ namespace HardEconomy
             new Dictionary<MyDefinitionId, MyPhysicalItemDefinition>(MyDefinitionId.Comparer);
         readonly Dictionary<MyDefinitionId, Resource> resources =
             new Dictionary<MyDefinitionId, Resource>(MyDefinitionId.Comparer);
+
+        readonly Dictionary<MyDefinitionId, double> basePrices =
+            new Dictionary<MyDefinitionId, double>(MyDefinitionId.Comparer);
 
         public ItemValues(float ingotBonus)
         {
@@ -60,6 +65,45 @@ namespace HardEconomy
         {
             MyPhysicalItemDefinition item;
             return items.TryGetValue(id, out item) ? item : null;
+        }
+
+        // The game's own price before any multiplier: set on the item, or worked out from its recipe. 0 = unknown.
+        public double BasePrice(MyDefinitionId id)
+        {
+            double price;
+            if (basePrices.TryGetValue(id, out price))
+                return price;
+            basePrices[id] = 0; // stops recipes that lead back to themselves
+
+            MyPhysicalItemDefinition item = Definition(id);
+            if (item == null)
+                return 0;
+            if (item.MinimalPricePerUnit > 0)
+                return basePrices[id] = item.MinimalPricePerUnit;
+
+            MyBlueprintDefinitionBase recipe;
+            if (!MyDefinitionManager.Static.TryGetBlueprintDefinitionByResultId(id, out recipe))
+                return 0;
+
+            double made = 0;
+            foreach (MyBlueprintDefinitionBase.Item result in recipe.Results)
+            {
+                if (result.Id.Equals(id))
+                    made = (double)result.Amount;
+            }
+            if (made <= 0)
+                return 0;
+
+            double cost = 0;
+            foreach (MyBlueprintDefinitionBase.Item needed in recipe.Prerequisites)
+                cost += BasePrice(needed.Id) * (double)needed.Amount;
+
+            if (!item.IsIngot)
+            {
+                cost /= MyAPIGateway.Session.AssemblerEfficiencyMultiplier;
+                cost *= 1 + Math.Log(recipe.BaseProductionTimeInSeconds + 1) / MyAPIGateway.Session.AssemblerSpeedMultiplier;
+            }
+            return basePrices[id] = cost / made;
         }
 
         static bool IsType(MyDefinitionId id, string type)
