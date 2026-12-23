@@ -38,9 +38,10 @@ not run in the game yet.
 - **Vrakro, the auction LCD app.** On any LCD, set *Content* to *Apps* and pick *Vrakro wreck auctions*. It shows the
   wreck, the highest bid, the time left and the station. Middle-click the screen from up to 5 m away to open
   the auction window with its bid button.
-- **Shipyards.** Each builder faction turns one of its stations in space and one on a planet into a shipyard, which sells
-  40 more ships than usual: the ones other stations sell, cargo ships, drifting ships, drones and pirate ships, modded ones
-  included. A ship nobody buys leaves after 8 hours of play and another takes its place, so in time every one comes up.
+- **Shipyards.** Each builder, military and pirate faction that has stations turns one in space and one on a planet
+  into a shipyard. It has about 40 ships for sale at a time, more than twice as many as other stations: the ones other
+  stations sell, cargo ships, drifting ships, drones and pirate ships, modded ones included. A ship nobody buys leaves
+  after 8 hours of play and another takes its place, so in time every one comes up.
   Only ships that work at that location are sold. Prices follow the preset and include any cargo on board. Type
   `/shipyard` to find the nearest ones.
 

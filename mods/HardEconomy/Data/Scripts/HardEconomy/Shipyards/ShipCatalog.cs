@@ -59,6 +59,11 @@ namespace HardEconomy
                 Ships.Add(ship);
             else
                 Skipped.Add(candidate.Prefab + ": " + problem);
+
+            // Otherwise the contents of every ship file would stay in memory. The game reads it again when it is needed.
+            MyPrefabDefinition definition = MyDefinitionManager.Static.GetPrefabDefinition(candidate.Prefab);
+            if (definition != null)
+                definition.Unload();
         }
 
         // Returns why it cannot be sold, or null.
