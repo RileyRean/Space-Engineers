@@ -1,0 +1,264 @@
+using System;
+using System.Collections.Generic;
+using VRage.Game.ModAPI.Ingame.Utilities;
+
+namespace HardEconomy
+{
+    // The rules of an auction: bids, refunds, NPC bidders and the clock. Knows nothing about the game world.
+    // A player's money is taken when they bid and given back when they are outbid.
+    public class AuctionHouse
+    {
+        const string Section = "Auction";
+        const int LastMinute = 60;
+        const double NpcBidChancePerSecond = 1.0 / 45;
+        const double NpcHighestLimit = 1.6; // compared with the starting price
+
+        static readonly string[] NpcNames = { "a scrap dealer", "a salvage crew", "a shipyard", "a collector" };
+
+        public class Claim
+        {
+            public long Player;
+            public string Wreck;
+            public long StationId;
+            public long Paid;
+        }
+
+        struct NpcBidder
+        {
+            public string Name;
+            public long Limit;
+        }
+
+        readonly Action<long, long> pay;       // player, amount
+        readonly Action<string> announce;
+        readonly Action<Claim> onWon;
+        readonly Random random;
+        readonly List<NpcBidder> npcs = new List<NpcBidder>();
+
+        public readonly List<Claim> Claims = new List<Claim>();
+
+        public bool Live { get; private set; }
+        public int Lot { get; private set; }
+        public string Wreck { get; private set; }
+        public string WreckTitle { get; private set; }
+        public long StationId { get; private set; }
+        public long StartPrice { get; private set; }
+        public long HighBid { get; private set; }
+        public long Leader { get; private set; }       // 0 = nobody or an NPC
+        public string LeaderName { get; private set; }
+        public int SecondsLeft { get; private set; }
+        public int SecondsToNext;
+
+        long leaderPaid; // less than the bid when the store gave a reputation discount
+
+        public AuctionHouse(Action<long, long> pay, Action<string> announce, Action<Claim> onWon, Random random)
+        {
+            this.pay = pay;
+            this.announce = announce;
+            this.onWon = onWon;
+            this.random = random;
+            Wreck = WreckTitle = LeaderName = "";
+        }
+
+        public long NextBid
+        {
+            get { return HighBid == 0 ? StartPrice : HighBid + Math.Max(1, HighBid / 20); }
+        }
+
+        public void Start(string wreck, string title, long stationId, long startPrice, int seconds, int maxNpcs)
+        {
+            Live = true;
+            Lot++;
+            Wreck = wreck;
+            WreckTitle = title;
+            StationId = stationId;
+            StartPrice = Math.Max(1, startPrice);
+            HighBid = Leader = leaderPaid = 0;
+            LeaderName = "";
+            SecondsLeft = seconds;
+
+            // Limits are fixed now, so nobody can talk an NPC into paying more.
+            npcs.Clear();
+            int count = random.Next(maxNpcs + 1);
+            for (int i = 0; i < count; i++)
+            {
+                double limit = StartPrice * (1 + random.NextDouble() * (NpcHighestLimit - 1));
+                npcs.Add(new NpcBidder { Name = NpcNames[(Lot + i) % NpcNames.Length], Limit = (long)limit });
+            }
+        }
+
+        // Returns null when the bid counts, otherwise the reason it does not. The caller moves the bidder's money.
+        public string Bid(long player, string name, long amount, long paid)
+        {
+            if (!Live)
+                return "There is no auction right now.";
+            if (FindClaim(player) != null)
+                return "Collect the ship you already won first.";
+            if (Leader == player)
+                return "You already have the highest bid.";
+            if (amount < NextBid)
+                return "The next bid must be at least " + Money(NextBid) + ".";
+
+            Accept(player, name, amount, paid);
+            return null;
+        }
+
+        void Accept(long player, string name, long amount, long paid)
+        {
+            RefundLeader();
+            HighBid = amount;
+            Leader = player;
+            LeaderName = name;
+            leaderPaid = paid;
+            SecondsLeft = Math.Max(SecondsLeft, LastMinute);
+            announce(name + " bids " + Money(amount) + " for " + WreckTitle + ".");
+        }
+
+        void RefundLeader()
+        {
+            if (Leader != 0)
+                pay(Leader, leaderPaid);
+            Leader = leaderPaid = 0;
+        }
+
+        // Call once per second.
+        public void Tick()
+        {
+            if (SecondsToNext > 0)
+                SecondsToNext--;
+            if (!Live)
+                return;
+
+            foreach (NpcBidder npc in npcs)
+            {
+                if (npc.Name != LeaderName && NextBid <= npc.Limit && random.NextDouble() < NpcBidChancePerSecond)
+                {
+                    Accept(0, npc.Name, NextBid, 0);
+                    break;
+                }
+            }
+
+            if (--SecondsLeft <= 0)
+                Finish();
+        }
+
+        public void Finish()
+        {
+            if (!Live)
+                return;
+
+            Live = false;
+            if (Leader != 0)
+            {
+                var claim = new Claim { Player = Leader, Wreck = Wreck, StationId = StationId, Paid = leaderPaid };
+                Claims.Add(claim);
+                announce(LeaderName + " wins " + WreckTitle + " for " + Money(HighBid) + ".");
+                onWon(claim);
+            }
+            else if (HighBid > 0)
+                announce(WreckTitle + " goes to " + LeaderName + " for " + Money(HighBid) + ".");
+            else
+                announce("Nobody bid on " + WreckTitle + ".");
+        }
+
+        public void Cancel()
+        {
+            RefundLeader();
+            Live = false;
+        }
+
+        public Claim FindClaim(long player)
+        {
+            foreach (Claim claim in Claims)
+            {
+                if (claim.Player == player)
+                    return claim;
+            }
+            return null;
+        }
+
+        public string Save()
+        {
+            var ini = new MyIni();
+            ini.Set(Section, "Live", Live);
+            ini.Set(Section, "Lot", Lot);
+            ini.Set(Section, "Wreck", Wreck);
+            ini.Set(Section, "WreckTitle", WreckTitle);
+            ini.Set(Section, "StationId", StationId);
+            ini.Set(Section, "StartPrice", StartPrice);
+            ini.Set(Section, "HighBid", HighBid);
+            ini.Set(Section, "Leader", Leader);
+            ini.Set(Section, "LeaderName", LeaderName);
+            ini.Set(Section, "LeaderPaid", leaderPaid);
+            ini.Set(Section, "SecondsLeft", SecondsLeft);
+            ini.Set(Section, "SecondsToNext", SecondsToNext);
+
+            ini.Set(Section, "Npcs", npcs.Count);
+            for (int i = 0; i < npcs.Count; i++)
+            {
+                ini.Set(Section, "NpcName" + i, npcs[i].Name);
+                ini.Set(Section, "NpcLimit" + i, npcs[i].Limit);
+            }
+
+            ini.Set(Section, "Claims", Claims.Count);
+            for (int i = 0; i < Claims.Count; i++)
+            {
+                ini.Set(Section, "ClaimPlayer" + i, Claims[i].Player);
+                ini.Set(Section, "ClaimWreck" + i, Claims[i].Wreck);
+                ini.Set(Section, "ClaimStation" + i, Claims[i].StationId);
+                ini.Set(Section, "ClaimPaid" + i, Claims[i].Paid);
+            }
+            return ini.ToString();
+        }
+
+        public bool Load(string text)
+        {
+            var ini = new MyIni();
+            if (!ini.TryParse(text))
+                return false;
+
+            Live = ini.Get(Section, "Live").ToBoolean();
+            Lot = ini.Get(Section, "Lot").ToInt32();
+            Wreck = ini.Get(Section, "Wreck").ToString();
+            WreckTitle = ini.Get(Section, "WreckTitle").ToString();
+            StationId = ini.Get(Section, "StationId").ToInt64();
+            StartPrice = ini.Get(Section, "StartPrice").ToInt64();
+            HighBid = ini.Get(Section, "HighBid").ToInt64();
+            Leader = ini.Get(Section, "Leader").ToInt64();
+            LeaderName = ini.Get(Section, "LeaderName").ToString();
+            leaderPaid = ini.Get(Section, "LeaderPaid").ToInt64();
+            SecondsLeft = ini.Get(Section, "SecondsLeft").ToInt32();
+            SecondsToNext = ini.Get(Section, "SecondsToNext").ToInt32();
+
+            npcs.Clear();
+            int count = ini.Get(Section, "Npcs").ToInt32();
+            for (int i = 0; i < count; i++)
+            {
+                npcs.Add(new NpcBidder
+                {
+                    Name = ini.Get(Section, "NpcName" + i).ToString(),
+                    Limit = ini.Get(Section, "NpcLimit" + i).ToInt64()
+                });
+            }
+
+            Claims.Clear();
+            count = ini.Get(Section, "Claims").ToInt32();
+            for (int i = 0; i < count; i++)
+            {
+                Claims.Add(new Claim
+                {
+                    Player = ini.Get(Section, "ClaimPlayer" + i).ToInt64(),
+                    Wreck = ini.Get(Section, "ClaimWreck" + i).ToString(),
+                    StationId = ini.Get(Section, "ClaimStation" + i).ToInt64(),
+                    Paid = ini.Get(Section, "ClaimPaid" + i).ToInt64()
+                });
+            }
+            return true;
+        }
+
+        public static string Money(long amount)
+        {
+            return amount.ToString("#,0", System.Globalization.CultureInfo.InvariantCulture) + " SC";
+        }
+    }
+}
