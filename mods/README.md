@@ -17,4 +17,4 @@ Only add the folders a mod needs. For testing, copy the mod folder to `%APPDATA%
 
 | Mod | What it does | Status |
 |---|---|---|
-| [HardEconomy](HardEconomy/) | Harsher NPC trading: worse prices, limited station demand, prices by planet, and fewer, cheaper missions | Simulator only |
+| [HardEconomy](HardEconomy/) | Harsher NPC trading: worse prices, limited station demand, prices by planet, fewer and cheaper missions, and wreck auctions | Simulator only |

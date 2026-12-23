@@ -3,7 +3,8 @@
 A Space Engineers script mod that makes NPC trading harsher. It works on everything NPC stations
 trade, including modded items.
 
-**Simulator only**: compiled and tested against stand-in game classes, not yet confirmed in the game.
+**Simulator only**: compiles against the real game files and passes tests with stand-in game classes, but has
+not run in the game yet.
 
 | Preset | You pay | You receive | Missions |
 |---|---|---|---|
@@ -26,12 +27,18 @@ trade, including modded items.
 - **Limited missions.** Mining stations offer 3 missions, builders 4, traders 5, others 3, and deep space
   stations at most 2. An accepted mission is replaced after 2 hours. Delivery missions use up the same
   demand as selling.
+- **Wreck auctions.** About every 2 hours of play, a station auctions a wreck from the salvage missions,
+  modded ones included. Bid in the auction window (`/auction`, also shown when you open an NPC store),
+  by buying *AUCTION: bid on the wreck* in a store's Buy tab, or with `/auction bid <amount>`. Outbid
+  players get their money back. Winners collect at the station with `/auction claim`.
 
 ## Chat commands
 
 - `/hardeconomy` shows the active preset.
 - `/hardeconomy station` shows what the nearest station buys and how much demand is used up.
 - `/hardeconomy report` shows counters that help to check that the mod works.
+- `/auction` shows the auction, `/auction bid <amount>` bids and `/auction claim` collects a won wreck.
+- Admins only: `/auction start`, `/auction finish`, `/auction list`, `/auction wreck <number>`.
 
 ## Install
 
@@ -44,10 +51,10 @@ trade, including modded items.
 Edit `HardEconomy.ini` inside the world's `Storage` folder, set `Preset=` to one of the names above,
 then reload the world. The three multipliers in that file are only used with `Preset=Custom`.
 The amounts, recovery times, location lists and mission limits are in the same file, and each feature
-can be switched off there.
+can be switched off there. Auctions have their own file, `HardEconomyAuctions.ini`.
 A brand new world gets this file the second time it is loaded.
 
-Component prices and the extra orders show up when a station restocks. Ore and ingot prices change right away.
+Component prices, the extra orders and the auction item show up when a station restocks. Ore and ingot prices change right away.
 
 ## Multiplayer
 

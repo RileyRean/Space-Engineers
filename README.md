@@ -14,7 +14,7 @@ Programmable Block scripts and mods for Space Engineers 1.
 
 | Mod | What it does | Status |
 |---|---|---|
-| [HardEconomy](mods/HardEconomy/) | Harsher NPC trading: worse prices, limited station demand, prices by planet, and fewer, cheaper missions | Simulator only |
+| [HardEconomy](mods/HardEconomy/) | Harsher NPC trading: worse prices, limited station demand, prices by planet, fewer and cheaper missions, and wreck auctions | Simulator only |
 
 **Simulator only** means tested outside the game, not yet confirmed in it. Change it to **Tested in game** once it is.
 
