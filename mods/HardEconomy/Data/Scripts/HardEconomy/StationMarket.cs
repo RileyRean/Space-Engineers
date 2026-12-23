@@ -32,6 +32,7 @@ namespace HardEconomy
             public MyDefinitionId Item;
             public bool IsOffer;     // the station sells it, otherwise the station buys it
             public double Max;       // full demand or stock
+            public double Demand;    // for orders: Max before MostPerOrder lowers it
             public double Used;      // how much of it is used up
             public int Step;         // current quarter, 4 = nothing left
             public int FullPrice;
@@ -75,6 +76,7 @@ namespace HardEconomy
 
         readonly MarketSettings settings;
         readonly ItemValues values;
+        readonly CraftCosts costs; // null if crafting for profit is allowed
         readonly Dictionary<string, TypePrices> typePrices;
         readonly float buy, sell;
         readonly float deepSpaceDiscount;
@@ -109,8 +111,9 @@ namespace HardEconomy
         int salesByEvent, salesByCounting, putBack, putBackAway, failed, keptAfterLoad, lostAfterLoad;
         string lastSale = "none yet";
 
-        public StationMarket(MarketSettings settings, ItemValues values, Dictionary<string, TypePrices> typePrices, float buy, float sell)
+        public StationMarket(MarketSettings settings, ItemValues values, CraftCosts costs, Dictionary<string, TypePrices> typePrices, float buy, float sell)
         {
+            this.costs = costs;
             this.settings = settings;
             this.values = values;
             this.typePrices = typePrices;
@@ -294,8 +297,7 @@ namespace HardEconomy
         {
             if (!settings.LimitedDemand)
             {
-                if (isResource)
-                    SetPriceOnly(listing, OrderPrice(station, resource));
+                SetPriceOnly(listing, LimitPrice(id, isResource ? OrderPrice(station, resource) : listing.PricePerUnit));
                 return;
             }
 
@@ -307,13 +309,17 @@ namespace HardEconomy
             else if (entry.FullPrice == 0 || IsNewPrice(listing.PricePerUnit, entry.SetPrice))
                 entry.FullPrice = listing.PricePerUnit;
 
+            int fullPrice = LimitPrice(id, entry.FullPrice);
+            entry.Max = isResource ? entry.Demand : LimitDemand(entry.Demand, fullPrice);
+            entry.Used = Math.Min(entry.Used, entry.Max);
+
             UpdateStep(entry);
             int amount = 0;
-            int price = entry.SetPrice > 0 ? entry.SetPrice : entry.FullPrice;
+            int price = entry.SetPrice > 0 ? entry.SetPrice : fullPrice;
             if (entry.Step < 4)
             {
                 amount = (int)Math.Ceiling(entry.Max * (entry.Step + 1) / 4 - entry.Used - 0.001);
-                price = (int)Math.Round(entry.FullPrice * (double)settings.StepPrices[entry.Step] * TotalTradeFactor(id, false));
+                price = (int)Math.Round(fullPrice * (double)settings.StepPrices[entry.Step] * TotalTradeFactor(id, false));
             }
             Apply(station, entry, listing, Math.Max(0, amount), Math.Max(1, price));
         }
@@ -535,9 +541,25 @@ namespace HardEconomy
             Entry entry;
             if (!station.Orders.TryGetValue(id, out entry))
                 station.Orders[id] = entry = NewEntry(id, false);
-            if (entry.Max <= 0 || entry.Loaded && entry.FirstLook)
-                entry.Max = FullDemand(id, listedAmount);
+            if (entry.Demand <= 0)
+                entry.Max = entry.Demand = FullDemand(id, listedAmount);
             return entry;
+        }
+
+        int LimitPrice(MyDefinitionId id, int price)
+        {
+            return costs == null ? price : costs.Limit(id, price);
+        }
+
+        // One station's order for expensive items must not be worth more than a good haul of ore.
+        double LimitDemand(double demand, int fullPrice)
+        {
+            if (settings.MostPerOrder <= 0)
+                return demand;
+            double average = 0;
+            foreach (float part in settings.StepPrices)
+                average += part / settings.StepPrices.Length;
+            return Math.Max(1, Math.Min(demand, Math.Floor(settings.MostPerOrder * (double)sell / (fullPrice * average))));
         }
 
         Entry NewEntry(MyDefinitionId id, bool isOffer)
@@ -811,16 +833,21 @@ namespace HardEconomy
             }
         }
 
-        static void Save(StringBuilder text, long station, Dictionary<MyDefinitionId, Entry> entries)
+        void Save(StringBuilder text, long station, Dictionary<MyDefinitionId, Entry> entries)
         {
             foreach (Entry entry in entries.Values)
             {
                 // A price moved by the total trade must not be taken for the full price after a reload.
-                if (entry.Used <= 0 && entry.SetPrice == entry.FullPrice)
+                // Neither must the amount in the listing for the full demand, where a mod gives no maximum.
+                bool noMaximum = !entry.IsOffer && FullDemand(entry.Item, 0) <= 1;
+                if (entry.Used <= 0 && entry.SetPrice == entry.FullPrice && !noMaximum)
                     continue;
                 text.Append(entry.IsOffer ? "S;" : "B;").Append(station).Append(';').Append(entry.Item.ToString())
                     .Append(';').Append(Text(entry.Used)).Append(';').Append(entry.Step).Append(';').Append(entry.FullPrice)
-                    .Append(';').Append(entry.SetAmount).Append(';').Append(entry.SetPrice).Append('\n');
+                    .Append(';').Append(entry.SetAmount).Append(';').Append(entry.SetPrice);
+                if (!entry.IsOffer)
+                    text.Append(';').Append(Text(entry.Demand));
+                text.Append('\n');
             }
         }
 
@@ -830,7 +857,7 @@ namespace HardEconomy
             {
                 string[] parts = line.Split(';');
                 long id;
-                double used;
+                double used, demand;
                 if (parts.Length < 3 || !long.TryParse(parts[1], out id))
                     continue;
 
@@ -854,7 +881,7 @@ namespace HardEconomy
 
                 MyDefinitionId item;
                 int step, fullPrice, amount, price;
-                if (parts.Length != 8 || !MyDefinitionId.TryParse(parts[2], out item) || !Number(parts[3], out used)
+                if (parts.Length < 8 || !MyDefinitionId.TryParse(parts[2], out item) || !Number(parts[3], out used)
                     || !int.TryParse(parts[4], out step) || !int.TryParse(parts[5], out fullPrice)
                     || !int.TryParse(parts[6], out amount) || !int.TryParse(parts[7], out price))
                     continue;
@@ -866,8 +893,10 @@ namespace HardEconomy
                 entry.SetAmount = amount;
                 entry.SetPrice = price;
                 entry.Loaded = true;
-                // Stock is worked out again at the first look, except for items whose mod gives no maximum.
-                entry.Max = entry.IsOffer ? used + amount : FullDemand(item, amount);
+                // Both are worked out again at the first look, except for items whose mod gives no maximum.
+                entry.Max = used + amount;
+                if (!entry.IsOffer) // saves from older versions stop before the demand
+                    entry.Max = entry.Demand = FullDemand(item, parts.Length > 8 && Number(parts[8], out demand) ? (int)demand : amount);
                 Station station = GetOrAdd(id);
                 (entry.IsOffer ? station.Offers : station.Orders)[item] = entry;
             }

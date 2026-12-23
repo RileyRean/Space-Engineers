@@ -34,6 +34,12 @@ namespace HardEconomy
         public float ScarceOfferPrice = 2f;
         public float DefaultRecoveryHours = 12f;
 
+        // The most one full order for an item brings in, before the preset's sell multiplier. Not for ores and ingots.
+        public float MostPerOrder = 4000000f;
+
+        public bool NoCraftingProfit = true;
+        public float BestRefineryYield = 2f;
+
         // Price of each quarter of the demand, compared with the full price.
         public readonly float[] StepPrices = { 1f, 0.85f, 0.65f, 0.4f };
 
@@ -204,6 +210,9 @@ namespace HardEconomy
             ScarceOfferAmount = Number(ini, Stations, "ScarceOfferAmount", ScarceOfferAmount, 0f, 1f);
             ScarceOfferPrice = Number(ini, Stations, "ScarceOfferPrice", ScarceOfferPrice, 0.01f, 100f);
             DefaultRecoveryHours = Number(ini, Stations, "DefaultRecoveryHours", DefaultRecoveryHours, 0.1f, 10000f);
+            MostPerOrder = Number(ini, Stations, "MostPerOrder", MostPerOrder, 0f, 1000000000f);
+            NoCraftingProfit = ini.Get(Stations, "NoCraftingProfit").ToBoolean(NoCraftingProfit);
+            BestRefineryYield = Number(ini, Stations, "BestRefineryYield", BestRefineryYield, 0.1f, 1000f);
             for (int i = 0; i < StepPrices.Length; i++)
                 StepPrices[i] = Number(ini, Stations, "PriceOfQuarter" + (i + 1), StepPrices[i], 0.01f, 1f);
 
@@ -262,6 +271,13 @@ namespace HardEconomy
                 Set(ini, Stations, "PriceOfQuarter" + (i + 1), StepPrices[i],
                     i == 0 ? "What stations pay for each quarter of their demand. 1 = full price." : null);
             }
+            Set(ini, Stations, "MostPerOrder", MostPerOrder,
+                "Stations want fewer of an expensive item, so that a full order brings in at most this many credits,\n"
+                + "times the preset's sell multiplier: 4 million is 2 million in Hard. Not for ores and ingots, see [Demand]. 0 = off.");
+            Set(ini, Stations, "NoCraftingProfit", NoCraftingProfit,
+                "Stations never pay more for an item than it costs to buy it, or to craft it from what stations sell.");
+            Set(ini, Stations, "BestRefineryYield", BestRefineryYield,
+                "For NoCraftingProfit: what the best refinery gets out of ore, 2 = twice the normal amount, with four yield modules.");
             Set(ini, Stations, "DefaultRecoveryHours", DefaultRecoveryHours,
                 "Hours until used up demand and stock are back, for everything not listed in [RecoveryHours].\nOnly counts while the world is running.");
 

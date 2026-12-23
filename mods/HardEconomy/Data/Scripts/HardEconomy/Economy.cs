@@ -29,12 +29,12 @@ namespace HardEconomy
         int recoveryTicks;
         readonly string missionPay;
 
-        public Economy(MarketSettings settings, ItemValues values, Dictionary<string, StationMarket.TypePrices> normalPrices, float buy, float sell, string missionPay)
+        public Economy(MarketSettings settings, ItemValues values, CraftCosts costs, Dictionary<string, StationMarket.TypePrices> normalPrices, float buy, float sell, string missionPay)
         {
             this.missionPay = missionPay;
             string savedPay = "1";
 
-            market = new StationMarket(settings, values, normalPrices, buy, sell);
+            market = new StationMarket(settings, values, costs, normalPrices, buy, sell);
             missions = new MissionBoard(settings, market);
 
             string saved;

@@ -13,6 +13,7 @@ namespace HardEconomy
         public struct Resource
         {
             public string Ore;         // subtype of the ore, also for its ingot
+            public MyDefinitionId OreId;
             public double Value;       // price of one unit before any multiplier, 0 = unknown
             public double OrePerUnit;  // how much ore one unit takes
         }
@@ -28,13 +29,20 @@ namespace HardEconomy
         // How much cheaper deep space stations sell, 0.1 = 10%.
         public readonly float DeepSpaceDiscount;
 
+        // How much cheaper stations sell to players with the best reputation, and how much more they pay them.
+        public readonly float FriendlyDiscount, FriendlyBonus;
+
         public ItemValues(float ingotBonus)
         {
             var economies = MyDefinitionManager.Static.GetAllDefinitions<MySessionComponentEconomyDefinition>();
             if (economies != null)
             {
                 foreach (var economy in economies)
+                {
                     DeepSpaceDiscount = economy.DeepSpaceStationStoreBonus;
+                    FriendlyDiscount = economy.OffersFriendlyBonus;
+                    FriendlyBonus = economy.OrdersFriendlyBonus;
+                }
             }
 
             foreach (var definition in MyDefinitionManager.Static.GetAllDefinitions())
@@ -44,7 +52,7 @@ namespace HardEconomy
                     continue;
                 items[item.Id] = item;
                 if (IsType(item.Id, "MyObjectBuilder_Ore") && item.MinimalPricePerUnit > 0)
-                    resources[item.Id] = new Resource { Ore = item.Id.SubtypeName, Value = item.MinimalPricePerUnit, OrePerUnit = 1 };
+                    resources[item.Id] = new Resource { Ore = item.Id.SubtypeName, OreId = item.Id, Value = item.MinimalPricePerUnit, OrePerUnit = 1 };
             }
 
             // Ingots have no price of their own, so find the recipe that makes them from the ore of the same name.
@@ -63,9 +71,12 @@ namespace HardEconomy
                     continue;
 
                 double orePerUnit = (double)from.Amount / (double)to.Amount;
-                resources[to.Id] = new Resource { Ore = ore.Ore, Value = ore.Value * orePerUnit * ingotBonus, OrePerUnit = orePerUnit };
+                resources[to.Id] = new Resource { Ore = ore.Ore, OreId = ore.OreId, Value = ore.Value * orePerUnit * ingotBonus, OrePerUnit = orePerUnit };
             }
         }
+
+        // Ores with a price, and the ingots made from them.
+        public Dictionary<MyDefinitionId, Resource> Resources { get { return resources; } }
 
         public bool TryGetResource(MyDefinitionId id, out Resource resource)
         {
@@ -115,6 +126,11 @@ namespace HardEconomy
                 cost *= 1 + Math.Log(recipe.BaseProductionTimeInSeconds + 1) / MyAPIGateway.Session.AssemblerSpeedMultiplier;
             }
             return basePrices[id] = cost / made;
+        }
+
+        public static bool IsOreOrIngot(MyDefinitionId id)
+        {
+            return IsType(id, "MyObjectBuilder_Ore") || IsType(id, "MyObjectBuilder_Ingot");
         }
 
         static bool IsType(MyDefinitionId id, string type)

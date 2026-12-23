@@ -19,6 +19,12 @@ The rest compiles against the real game files and passes tests with stand-in gam
   each quarter of that amount, then stops buying. Demand comes back slowly while the world runs:
   6 hours for iron, nickel, silicon and ice, 24 for gold, platinum and uranium, 12 for the rest.
   A station restock does not reset it.
+- **Fewer expensive orders.** Stations want fewer of an expensive item, so a full order brings in about 2 million at most
+  in Hard, like a good haul of ore. For example, 72 thruster components instead of 500. Cheaper components are wanted
+  as much as before. `MostPerOrder` in the settings changes this.
+- **No crafting profit.** A station never pays more for an item than it costs to buy it, or to buy the ore for it and
+  craft it with the best yield modules and reputation discounts. In Hard with assembler speed 3x or more nothing reaches
+  that limit. `NoCraftingProfit=false` switches it off.
 - **Prices by location.** Ores and ingots pay half where the planet has plenty, and double where they are
   scarce, but never more than in the normal game. The lists match the mod *Procedurally Generated Ore*.
   Where an ore is scarce, stations also sell very little of it, at twice the price.
@@ -107,11 +113,9 @@ The host or dedicated server applies the settings for everyone, and anyone can t
 
 ## Known limits
 
-- With `Preset=Tough`, or in a world with assembler speed 1x, buying ore and selling what you make from it can pay when the
-  refinery has the best yield modules. Buying and reselling the same item never pays with the built-in presets.
 - Player-owned stores set their own prices and are not affected. Neither are store blocks on NPC ships and bases that
   are not economy stations.
 - "Obtain and deliver" missions still pay the item's normal value; only their base reward is scaled.
-- Search, courier and repair missions have a distance, fuel or repair-cost part that is not scaled.
+- Search and repair missions have a distance, fuel or repair-cost part that is not scaled.
 - Repair and grid storage fees are not changed.
 - Mods that script their own shops may ignore these settings.

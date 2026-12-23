@@ -69,6 +69,7 @@ namespace HardEconomy
         string summary = "";
         bool chatHooked, networkHooked;
         ItemValues values;   // server only
+        CraftCosts costs;    // server only
         Economy economy;     // server only
 
         // For the price lists. Null on clients, and until the world has started.
@@ -93,8 +94,10 @@ namespace HardEconomy
                 MyAPIGateway.Session.SessionSettings.EconomyTickInSeconds = settings.StoreUpdateMinutes * 60;
 
             values = new ItemValues(settings.IngotBonus);
+            costs = new CraftCosts(values);
 
             int factions = ScaleStations();
+            costs.WorkOut(settings.BestRefineryYield);
             int contracts = ScaleMissions();
 
             summary = string.Format(
@@ -114,7 +117,7 @@ namespace HardEconomy
 
             if (!MyAPIGateway.Session.IsServer)
                 return;
-            economy = new Economy(settings, values, normalPrices, BuyPriceMultiplier, SellPriceMultiplier,
+            economy = new Economy(settings, values, settings.NoCraftingProfit ? costs : null, normalPrices, BuyPriceMultiplier, SellPriceMultiplier,
                 string.Format(CultureInfo.InvariantCulture, "{0}/{1}/{2}", MissionPayMultiplier, BountyPayMultiplier, BountyRarity));
             Market = economy.Market;
         }
@@ -191,6 +194,14 @@ namespace HardEconomy
             };
             AddOrders(def);
 
+            // The cheapest it gets. Without limited stock, unsold items drift down to the floor.
+            float cheapest = settings.LimitedStock ? offerStart : Math.Min(offerStart, offerFloor);
+            if (def.OffersList != null)
+            {
+                foreach (SerializableDefinitionId offer in def.OffersList)
+                    costs.AddOffer(offer, cheapest * BuyPriceMultiplier * Math.Min(1f, settings.ScarceOfferPrice));
+            }
+
             undo.Add(() =>
             {
                 def.OfferPriceStartingMultiplier = offerStart;
@@ -211,7 +222,7 @@ namespace HardEconomy
             def.OrderPriceOverMinimumMultiplier = orderCap * SellPriceMultiplier;
 
             // Best price you can sell at vs. best price you can buy at, after drift.
-            if (def.OrderPriceOverMinimumMultiplier >= def.OfferPriceBellowMinimumMultiplier)
+            if (!settings.NoCraftingProfit && def.OrderPriceOverMinimumMultiplier >= def.OfferPriceBellowMinimumMultiplier)
             {
                 Warn("SellPriceMultiplier=" + SellPriceMultiplier + " lets players buy low at one station and sell high at another ("
                     + def.Id.SubtypeName + "). Lower it to close the loophole.");
@@ -267,6 +278,12 @@ namespace HardEconomy
             foreach (var pair in MyDefinitionManager.Static.GetContractTypeDefinitions())
             {
                 var def = pair.Value;
+                if (ScaleHauling(def))
+                {
+                    count++;
+                    continue;
+                }
+
                 long money = def.MinimumMoney;
                 undo.Add(() => def.MinimumMoney = money);
                 var bounty = def as MyContractTypePvEBountyDefinition;
@@ -283,18 +300,35 @@ namespace HardEconomy
                     salvage.DistanceRewardMultiplier = distanceReward * MissionPayMultiplier;
                 }
 
-                var hauling = def as MyContractTypeGridHaulingDefinition;
-                if (hauling != null)
-                {
-                    float riskReward = hauling.RiskSettings.RewardMultiplier;
-                    undo.Add(() => hauling.RiskSettings.RewardMultiplier = riskReward);
-                    hauling.RiskSettings.RewardMultiplier = riskReward * MissionPayMultiplier;
-                }
-
                 count++;
             }
 
             return count;
+        }
+
+        // Package and ship transports multiply everything they pay with the reward multiplier of their risk,
+        // also the part that depends on the distance.
+        // The others start from a found item or ship, and pay at least the minimum.
+        bool ScaleHauling(MyContractTypeDefinition def)
+        {
+            var package = def as MyContractTypeDeliverDefinition;
+            if (package != null && !package.UseExternalItem && package.RiskSettings.RewardMultiplier > 0)
+            {
+                float reward = package.RiskSettings.RewardMultiplier;
+                undo.Add(() => package.RiskSettings.RewardMultiplier = reward);
+                package.RiskSettings.RewardMultiplier = reward * MissionPayMultiplier;
+                return true;
+            }
+
+            var ship = def as MyContractTypeGridHaulingDefinition;
+            if (ship != null && !ship.UseExternalGrid && ship.RiskSettings.RewardMultiplier > 0)
+            {
+                float reward = ship.RiskSettings.RewardMultiplier;
+                undo.Add(() => ship.RiskSettings.RewardMultiplier = reward);
+                ship.RiskSettings.RewardMultiplier = reward * MissionPayMultiplier;
+                return true;
+            }
+            return false;
         }
 
         // The game picks a target at random from this list and pays more for tougher ones. It has no
