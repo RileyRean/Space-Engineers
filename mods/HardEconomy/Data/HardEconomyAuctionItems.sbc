@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Definitions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <PhysicalItems>
-    <!-- Shown in the Buy tab of NPC stores. Buying one places a bid; the script takes the item away again. -->
+    <!-- Not used any more: bidding is on LCD screens. Kept so that worlds with this item still load; the script removes what is left of it. -->
     <PhysicalItem xsi:type="MyObjectBuilder_PhysicalItemDefinition">
       <Id>
         <TypeId>PhysicalObject</TypeId>
         <SubtypeId>HardEconomyAuctionBid</SubtypeId>
       </Id>
-      <DisplayName>AUCTION: bid on the wreck</DisplayName>
-      <Description>Buying this places a bid at the listed price in the running wreck auction. If someone outbids you, you get your money back. Type /auction in chat to see the wreck.</Description>
+      <DisplayName>Old auction bid (not used)</DisplayName>
+      <Description>Bidding has moved to LCD screens. Set a screen's Content to Apps and pick Vrakro wreck auctions.</Description>
       <Icon>Textures\GUI\Icons\Items\SpaceCredit.dds</Icon>
       <Size>
         <X>0.001</X>
@@ -23,8 +23,6 @@
       <MinimumOfferAmount>1</MinimumOfferAmount>
       <MaximumOfferAmount>1</MaximumOfferAmount>
       <CanPlayerOrder>false</CanPlayerOrder>
-      <!-- Stations stock a random part of their list. This puts the item in every one of them. -->
-      <AlwaysInStore>true</AlwaysInStore>
     </PhysicalItem>
   </PhysicalItems>
 </Definitions>

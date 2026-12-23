@@ -31,10 +31,12 @@ namespace HardEconomy
         }
 
         readonly Action<long, long> pay;       // player, amount
-        readonly Action<string> announce;
+        readonly Action<long, string> notify;   // player, message
         readonly Action<Claim> onWon;
         readonly Random random;
         readonly List<NpcBidder> npcs = new List<NpcBidder>();
+
+        readonly Dictionary<long, string> news = new Dictionary<long, string>();
 
         public readonly List<Claim> Claims = new List<Claim>();
 
@@ -54,10 +56,10 @@ namespace HardEconomy
 
         long leaderPaid; // less than the bid when the store gave a reputation discount
 
-        public AuctionHouse(Action<long, long> pay, Action<string> announce, Action<Claim> onWon, Random random)
+        public AuctionHouse(Action<long, long> pay, Action<long, string> notify, Action<Claim> onWon, Random random)
         {
             this.pay = pay;
-            this.announce = announce;
+            this.notify = notify;
             this.onWon = onWon;
             this.random = random;
             Wreck = WreckTitle = LeaderName = LastSale = "";
@@ -97,7 +99,7 @@ namespace HardEconomy
             if (!Live)
                 return "There is no auction right now.";
             if (FindClaim(player) != null)
-                return "Collect what you already won first.";
+                return "Pick up what you already won first.";
             if (Leader == player)
                 return "You already have the highest bid.";
             if (amount < NextBid)
@@ -109,13 +111,14 @@ namespace HardEconomy
 
         void Accept(long player, string name, long amount, long paid)
         {
+            if (Leader != 0)
+                notify(Leader, name + " outbid you on " + WreckTitle + " with " + Money(amount) + ". You got your money back.");
             RefundLeader();
             HighBid = amount;
             Leader = player;
             LeaderName = name;
             leaderPaid = paid;
             SecondsLeft = Math.Max(SecondsLeft, LastMinute);
-            announce(name + " bids " + Money(amount) + " for " + WreckTitle + ".");
         }
 
         void RefundLeader()
@@ -157,13 +160,8 @@ namespace HardEconomy
             {
                 var claim = new Claim { Player = Leader, Wreck = Wreck, Seed = Seed, StationId = StationId, Paid = leaderPaid };
                 Claims.Add(claim);
-                announce(LeaderName + " wins " + WreckTitle + " for " + Money(HighBid) + ".");
                 onWon(claim);
             }
-            else if (HighBid > 0)
-                announce(WreckTitle + " goes to " + LeaderName + " for " + Money(HighBid) + ".");
-            else
-                announce("Nobody bid on " + WreckTitle + ".");
         }
 
         public void Cancel()
@@ -180,6 +178,21 @@ namespace HardEconomy
                     return claim;
             }
             return null;
+        }
+
+        // Messages for players who were not playing at the time.
+        public void AddNews(long player, string text)
+        {
+            string earlier;
+            news[player] = news.TryGetValue(player, out earlier) ? earlier + " " + text : text;
+        }
+
+        public string TakeNews(long player)
+        {
+            string text;
+            if (news.TryGetValue(player, out text))
+                news.Remove(player);
+            return text;
         }
 
         public string Save()
@@ -215,6 +228,14 @@ namespace HardEconomy
                 ini.Set(Section, "ClaimSeed" + i, Claims[i].Seed);
                 ini.Set(Section, "ClaimStation" + i, Claims[i].StationId);
                 ini.Set(Section, "ClaimPaid" + i, Claims[i].Paid);
+            }
+
+            int message = 0;
+            ini.Set(Section, "News", news.Count);
+            foreach (var pair in news)
+            {
+                ini.Set(Section, "NewsPlayer" + message, pair.Key);
+                ini.Set(Section, "NewsText" + message++, pair.Value);
             }
             return ini.ToString();
         }
@@ -264,6 +285,11 @@ namespace HardEconomy
                     Paid = ini.Get(Section, "ClaimPaid" + i).ToInt64()
                 });
             }
+
+            news.Clear();
+            count = ini.Get(Section, "News").ToInt32();
+            for (int i = 0; i < count; i++)
+                news[ini.Get(Section, "NewsPlayer" + i).ToInt64()] = ini.Get(Section, "NewsText" + i).ToString();
             return true;
         }
 

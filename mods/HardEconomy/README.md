@@ -32,12 +32,11 @@ not run in the game yet.
 - **Wreck auctions.** About every 2 hours of play, a station auctions one of about 245 things, modded ones
   included: wrecks from the salvage missions, damaged ships that stations normally sell, damaged cargo ships and
   drifting ships, captured drones and pirate ships, or a crate of components. Damage is different every time.
-  Crates never start below the shop price. Bid in the auction window (`/auction`, also shown when you open an NPC store),
-  by buying *AUCTION: bid on the wreck* in a store's Buy tab, or with `/auction bid <amount>`. Outbid
-  players get their money back. Winners collect at the station with `/auction claim`.
+  Crates never start below the shop price. Players see and bid on auctions only on
+  LCD screens. Outbid players get their money back and a message. What you win appears at the station when you fly there.
 - **Vrakro, the auction LCD app.** On any LCD, set *Content* to *Apps* and pick *Vrakro wreck auctions*. It shows the
-  wreck, the highest bid, the time left and the station. Middle-click the screen from up to 5 m away to open
-  the auction window with its bid button.
+  wreck, the highest bid, the time left and the station. To bid, middle-click the screen from up to 5 m away, then
+  middle-click again to confirm the amount it shows. On a gamepad, press RB.
 - **Shipyards.** Each builder, military and pirate faction that has stations turns one in space and one on a planet
   into a shipyard. It has about 40 ships for sale at a time, more than twice as many as other stations: the ones other
   stations sell, cargo ships, drifting ships, drones and pirate ships, modded ones included. A ship nobody buys leaves
@@ -52,11 +51,10 @@ The preset's buy multiplier covers everything stations sell, including ships, wh
 - `/hardeconomy` shows the active preset.
 - `/hardeconomy station` shows what the nearest station buys and how much demand is used up.
 - `/hardeconomy report` shows counters that help to check that the mod works.
-- `/auction` shows the auction, `/auction bid <amount>` bids and `/auction claim` collects a won wreck.
 - `/shipyard` lists the three nearest shipyards and marks the first on your HUD, `/shipyard 2` marks the second.
 - Admins only: `/shipyard here` makes the station you are at a shipyard, or stops it, `/shipyard restock` changes all its
   ships, `/shipyard report` shows counters.
-- Admins only: `/auction start`, `/auction finish`, `/auction list`, `/auction wreck <number>`.
+- Admins only, for testing auctions: `/auction start`, `/auction finish`, `/auction list`, `/auction wreck <number>`.
 
 ## Install
 
@@ -72,7 +70,7 @@ The amounts, recovery times, location lists and mission limits are in the same f
 can be switched off there. Auctions have their own file, `HardEconomyAuctions.ini`, and so do shipyards, `HardEconomyShipyards.ini`.
 A brand new world gets this file the second time it is loaded.
 
-Component prices, the extra orders and the auction item show up when a station restocks. Ore and ingot prices change right away.
+Component prices and the extra orders show up when a station restocks. Ore and ingot prices change right away.
 
 ## Multiplayer
 

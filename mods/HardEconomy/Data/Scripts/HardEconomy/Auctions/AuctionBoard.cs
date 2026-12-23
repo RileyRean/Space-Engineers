@@ -11,7 +11,7 @@ namespace HardEconomy
         public static AuctionBoard Current;
 
         public bool Enabled, Live;
-        public string Title = "", Details = "", LeaderName = "", StationName = "", LastSale = "";
+        public string Title = "", Details = "", Kind = "", LeaderName = "", StationName = "", LastSale = "";
         public int Duration, SecondsLeft, SecondsToNext;
         public long HighBid, NextBid, Leader;
         public double X, Y, Z; // the station
@@ -28,7 +28,7 @@ namespace HardEconomy
         // Equal for two boards that differ only in their clocks.
         public string WithoutClocks(char separator)
         {
-            return string.Join(separator.ToString(), Flag(Enabled), Flag(Live), Title, Details, LeaderName, StationName, LastSale,
+            return string.Join(separator.ToString(), Flag(Enabled), Flag(Live), Title, Details, Kind, LeaderName, StationName, LastSale,
                 Text(Duration), Text(HighBid), Text(NextBid), Text(Leader),
                 Text(X), Text(Y), Text(Z), string.Join(",", Winners));
         }
@@ -42,7 +42,7 @@ namespace HardEconomy
         public static AuctionBoard Read(string text, char separator)
         {
             string[] parts = text.Split(separator);
-            if (parts.Length != 17)
+            if (parts.Length != 18)
                 return null;
 
             var board = new AuctionBoard
@@ -51,20 +51,21 @@ namespace HardEconomy
                 Live = parts[1] == "1",
                 Title = parts[2],
                 Details = parts[3],
-                LeaderName = parts[4],
-                StationName = parts[5],
-                LastSale = parts[6],
-                Duration = (int)Number(parts[7]),
-                HighBid = Number(parts[8]),
-                NextBid = Number(parts[9]),
-                Leader = Number(parts[10]),
-                X = Number(parts[11]),
-                Y = Number(parts[12]),
-                Z = Number(parts[13]),
-                SecondsLeft = (int)Number(parts[15]),
-                SecondsToNext = (int)Number(parts[16])
+                Kind = parts[4],
+                LeaderName = parts[5],
+                StationName = parts[6],
+                LastSale = parts[7],
+                Duration = (int)Number(parts[8]),
+                HighBid = Number(parts[9]),
+                NextBid = Number(parts[10]),
+                Leader = Number(parts[11]),
+                X = Number(parts[12]),
+                Y = Number(parts[13]),
+                Z = Number(parts[14]),
+                SecondsLeft = (int)Number(parts[16]),
+                SecondsToNext = (int)Number(parts[17])
             };
-            foreach (string winner in parts[14].Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+            foreach (string winner in parts[15].Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
                 board.Winners.Add(Number(winner));
             return board;
         }
