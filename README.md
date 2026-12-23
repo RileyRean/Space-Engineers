@@ -10,6 +10,12 @@ Programmable Block scripts and mods for Space Engineers 1.
 | [Stabilizer](scripts/Stabilizer/) | Holds a ship's attitude with its gyros, including unbalanced ships | Simulator only |
 | [Long Range Cruise](scripts/Long%20Range%20Cruise/) | Flies far on planets for the least energy per kilometer | Simulator only |
 
+## Mods
+
+| Mod | What it does | Status |
+|---|---|---|
+| [HardEconomy](mods/HardEconomy/) | Makes NPC stations charge more and pay less, modded items included, and cuts mission payouts | Simulator only |
+
 **Simulator only** means tested outside the game, not yet confirmed in it. Change it to **Tested in game** once it is.
 
 ## Install
