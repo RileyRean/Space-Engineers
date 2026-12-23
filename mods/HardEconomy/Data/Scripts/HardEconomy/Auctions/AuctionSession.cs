@@ -597,7 +597,7 @@ namespace HardEconomy
             var text = new StringBuilder();
             if (wreck != null)
                 text.Append(wreck.LargeGrid ? "Large" : "Small").Append(" grid, ").Append(wreck.Blocks).Append(" blocks, about ")
-                    .Append(wreck.PartsPercent).Append("% of their parts left.\nSold as found, without cargo or fuel.\n\n");
+                    .Append(wreck.PartsPercent).Append("% of their parts left.\nSold as found. Cargo is not included.\n\n");
             text.Append(house.HighBid == 0
                 ? "No bids yet.\n"
                 : "Highest bid: " + AuctionHouse.Money(house.HighBid) + " by " + (leading ? "you" : house.LeaderName) + "\n");
