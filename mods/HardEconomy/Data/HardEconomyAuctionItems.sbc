@@ -23,6 +23,8 @@
       <MinimumOfferAmount>1</MinimumOfferAmount>
       <MaximumOfferAmount>1</MaximumOfferAmount>
       <CanPlayerOrder>false</CanPlayerOrder>
+      <!-- Stations stock a random part of their list. This puts the item in every one of them. -->
+      <AlwaysInStore>true</AlwaysInStore>
     </PhysicalItem>
   </PhysicalItems>
 </Definitions>

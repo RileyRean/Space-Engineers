@@ -32,6 +32,7 @@ namespace HardEconomy
         const ushort Channel = 41879;
         const int TicksPerSecond = 60;
         const int SecondsPerSave = 10;
+        const int SecondsPerBoard = 10; // corrects the clocks on the LCD screens
         const int FirstAuctionAfter = 300; // seconds, in a world that never had one
         const int RetryAfter = 60;
         const int NearbyStations = 5;
@@ -64,6 +65,7 @@ namespace HardEconomy
 
         bool isServer, hooked, ready, greeted, storeOpened;
         int ticks, seconds;
+        string sentBoard = "";
 
         public override void LoadData()
         {
@@ -103,6 +105,7 @@ namespace HardEconomy
         protected override void UnloadData()
         {
             instance = null;
+            AuctionBoard.Current = null;
             RemoveFromStores();
             foreach (IMyStoreItem item in listings)
                 item.OnTransaction -= OnBidBought;
@@ -144,6 +147,8 @@ namespace HardEconomy
                 SendCommand("store");
             }
 
+            if (!isServer && AuctionBoard.Current != null)
+                AuctionBoard.Current.Tick();
             if (!ready)
                 return;
 
@@ -164,8 +169,18 @@ namespace HardEconomy
                 UpdateListings();
             }
 
-            if (++seconds % SecondsPerSave == 0)
+            seconds++;
+            UpdateBoard();
+            if (seconds % SecondsPerSave == 0)
                 SaveState();
+        }
+
+        // Runs for every player, at the moment the game reads the mouse.
+        public override void HandleInput()
+        {
+            // Left click and F already open the panel itself, so the app uses the middle button.
+            if (MyAPIGateway.Input != null && MyAPIGateway.Input.IsNewMiddleMousePressed() && AuctionApp.IsAimedAt())
+                SendCommand("");
         }
 
         // ---------------------------------------------------------------- running auctions
@@ -418,6 +433,55 @@ namespace HardEconomy
             }
         }
 
+        // ---------------------------------------------------------------- the LCD app
+
+        void UpdateBoard()
+        {
+            var board = new AuctionBoard
+            {
+                Enabled = enabled,
+                Live = house.Live,
+                LastSale = house.LastSale,
+                SecondsLeft = house.SecondsLeft,
+                SecondsToNext = Math.Max(0, house.SecondsToNext)
+            };
+            foreach (AuctionHouse.Claim claim in house.Claims)
+                board.Winners.Add(claim.Player);
+
+            if (house.Live)
+            {
+                board.Title = house.WreckTitle;
+                board.HighBid = house.HighBid;
+                board.NextBid = house.NextBid;
+                board.Leader = house.Leader;
+                board.LeaderName = house.LeaderName;
+                board.Duration = (int)(durationMinutes * 60);
+
+                AuctionWrecks.Wreck wreck = wrecks.Get(house.Wreck);
+                if (wreck != null)
+                {
+                    board.LargeGrid = wreck.LargeGrid;
+                    board.Blocks = wreck.Blocks;
+                    board.PartsPercent = wreck.PartsPercent;
+                }
+                IMyFactionStation station = FindStation(house.StationId);
+                if (station != null)
+                {
+                    board.StationName = station.Name;
+                    board.X = station.Position.X;
+                    board.Y = station.Position.Y;
+                    board.Z = station.Position.Z;
+                }
+            }
+            AuctionBoard.Current = board;
+
+            string content = board.WithoutClocks(Separator);
+            if (content == sentBoard && seconds % SecondsPerBoard != 0)
+                return;
+            sentBoard = content;
+            MyAPIGateway.Multiplayer.SendMessageToOthers(Channel, Encoding.UTF8.GetBytes("B" + board.Write(Separator)));
+        }
+
         // ---------------------------------------------------------------- finding things
 
         static List<IMyPlayer> OnlinePlayers()
@@ -485,7 +549,7 @@ namespace HardEconomy
             string command = words.Length == 0 ? "" : words[0];
             string argument = words.Length < 2 ? "" : words[1];
 
-            if (command == "")
+            if (command == "" || command == "show")
                 return Window(player);
             if (command == "hello")
                 return Greeting(player);
@@ -665,7 +729,7 @@ namespace HardEconomy
         void SendCommand(string text)
         {
             if (!isServer)
-                MyAPIGateway.Multiplayer.SendMessageToServer(Channel, Encoding.UTF8.GetBytes(text));
+                MyAPIGateway.Multiplayer.SendMessageToServer(Channel, Encoding.UTF8.GetBytes(text == "" ? "show" : text)); // never an empty message
             else if (MyAPIGateway.Session.Player != null)
                 Show(Execute(text, MyAPIGateway.Session.Player));
         }
@@ -715,6 +779,11 @@ namespace HardEconomy
                 return;
 
             string body = message.Substring(1);
+            if (message[0] == 'B')
+            {
+                AuctionBoard.Current = AuctionBoard.Read(body, Separator) ?? AuctionBoard.Current;
+                return;
+            }
             if (message[0] != 'W')
             {
                 MyAPIGateway.Utilities.ShowMessage(ChatName, body);

@@ -47,6 +47,7 @@ namespace HardEconomy
         public long Leader { get; private set; }       // 0 = nobody or an NPC
         public string LeaderName { get; private set; }
         public int SecondsLeft { get; private set; }
+        public string LastSale { get; private set; }   // how the previous auction ended
         public int SecondsToNext;
 
         long leaderPaid; // less than the bid when the store gave a reputation discount
@@ -57,7 +58,7 @@ namespace HardEconomy
             this.announce = announce;
             this.onWon = onWon;
             this.random = random;
-            Wreck = WreckTitle = LeaderName = "";
+            Wreck = WreckTitle = LeaderName = LastSale = "";
         }
 
         public long NextBid
@@ -148,6 +149,7 @@ namespace HardEconomy
                 return;
 
             Live = false;
+            LastSale = WreckTitle + (HighBid > 0 ? ": " + Money(HighBid) + ", " + LeaderName : ": no bids");
             if (Leader != 0)
             {
                 var claim = new Claim { Player = Leader, Wreck = Wreck, StationId = StationId, Paid = leaderPaid };
@@ -192,6 +194,7 @@ namespace HardEconomy
             ini.Set(Section, "LeaderPaid", leaderPaid);
             ini.Set(Section, "SecondsLeft", SecondsLeft);
             ini.Set(Section, "SecondsToNext", SecondsToNext);
+            ini.Set(Section, "LastSale", LastSale);
 
             ini.Set(Section, "Npcs", npcs.Count);
             for (int i = 0; i < npcs.Count; i++)
@@ -229,6 +232,7 @@ namespace HardEconomy
             leaderPaid = ini.Get(Section, "LeaderPaid").ToInt64();
             SecondsLeft = ini.Get(Section, "SecondsLeft").ToInt32();
             SecondsToNext = ini.Get(Section, "SecondsToNext").ToInt32();
+            LastSale = ini.Get(Section, "LastSale").ToString();
 
             npcs.Clear();
             int count = ini.Get(Section, "Npcs").ToInt32();
