@@ -1,7 +1,7 @@
 # Hard Economy
 
 A Space Engineers script mod that makes NPC trading harsher. It works on everything NPC stations
-trade, including modded items, because it scales the stations' own pricing instead of a list of items.
+trade, including modded items.
 
 **Simulator only**: compiled and tested against stand-in game classes, not yet confirmed in the game.
 
@@ -11,6 +11,27 @@ trade, including modded items, because it scales the stations' own pricing inste
 | **Hard** (default) | x2.5 | x0.5 | x0.5 |
 | Brutal | x4 | x0.25 | x0.35 |
 | Custom | your own numbers | | |
+
+## What it does
+
+- **Limited demand.** A station wants a fixed amount of each item. It pays 100%, 85%, 65% and 40% for
+  each quarter of that amount, then stops buying. Demand comes back slowly while the world runs:
+  6 hours for iron, nickel, silicon and ice, 24 for gold, platinum and uranium, 12 for the rest.
+  A station restock does not reset it.
+- **Prices by location.** Ores and ingots pay half where the planet has plenty, and double where they are
+  scarce, but never more than in the normal game. The lists match the mod *Procedurally Generated Ore*.
+  Where an ore is scarce, stations also sell very little of it, at twice the price.
+- **More to sell.** Mining stations also buy iron, nickel, silicon and ice. Builder stations also buy
+  iron, nickel, silicon and cobalt ingots. Ingots pay 25% more than the ore they came from.
+- **Limited missions.** Mining stations offer 3 missions, builders 4, traders 5, others 3, and deep space
+  stations at most 2. An accepted mission is replaced after 2 hours. Delivery missions use up the same
+  demand as selling.
+
+## Chat commands
+
+- `/hardeconomy` shows the active preset.
+- `/hardeconomy station` shows what the nearest station buys and how much demand is used up.
+- `/hardeconomy report` shows counters that help to check that the mod works.
 
 ## Install
 
@@ -22,9 +43,11 @@ trade, including modded items, because it scales the stations' own pricing inste
 
 Edit `HardEconomy.ini` inside the world's `Storage` folder, set `Preset=` to one of the names above,
 then reload the world. The three multipliers in that file are only used with `Preset=Custom`.
+The amounts, recovery times, location lists and mission limits are in the same file, and each feature
+can be switched off there.
 A brand new world gets this file the second time it is loaded.
 
-Stations keep their current listings until they restock, so new prices take a while to show up.
+Component prices and the extra orders show up when a station restocks. Ore and ingot prices change right away.
 
 ## Multiplayer
 
