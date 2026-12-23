@@ -31,6 +31,9 @@ not run in the game yet.
   modded ones included. Bid in the auction window (`/auction`, also shown when you open an NPC store),
   by buying *AUCTION: bid on the wreck* in a store's Buy tab, or with `/auction bid <amount>`. Outbid
   players get their money back. Winners collect at the station with `/auction claim`.
+- **Vrakro, the auction LCD app.** On any LCD, set *Content* to *Apps* and pick *Vrakro wreck auctions*. It shows the
+  wreck, the highest bid, the time left and the station. Middle-click the screen from up to 5 m away to open
+  the auction window with its bid button.
 
 The preset's buy multiplier covers everything stations sell, including ships, which the game prices separately.
 
