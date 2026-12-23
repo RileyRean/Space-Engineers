@@ -21,9 +21,9 @@ namespace HardEconomy
         const string ChatCommand = "/hardeconomy";
 
         // Defaults, used until the world has its own config file.
-        float BuyPriceMultiplier = 2.5f;
+        float BuyPriceMultiplier = 2.7f;
         float SellPercentOfBuyPrice = 10f;
-        float MissionPayMultiplier = 0.5f;
+        float MissionPayMultiplier = 0.46f;
 
         // Definitions outlive the world, so every change is recorded and reverted on unload.
         readonly List<Action> undo = new List<Action>();
@@ -190,7 +190,7 @@ namespace HardEconomy
 
             ini.Clear();
             Write(ini, "BuyPriceMultiplier", BuyPriceMultiplier,
-                "What stations charge you. 1 = normal, 2.5 = two and a half times normal.");
+                "What stations charge you. 1 = normal, 2 = double.");
             Write(ini, "SellPercentOfBuyPrice", SellPercentOfBuyPrice,
                 "What stations pay you, as a percent of what they charge.\n10 = they pay a tenth of their selling price. 90 = they pay 10% less than it.\nNormal game is about 59. Above about 45, players can profit by trading between stations.");
             Write(ini, "MissionPayMultiplier", MissionPayMultiplier,
