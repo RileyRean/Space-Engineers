@@ -1,0 +1,302 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using VRage.Game;
+using VRage.Game.ModAPI.Ingame.Utilities;
+
+namespace HardEconomy
+{
+    // Everything in HardEconomy.ini except the preset: station demand, location prices and missions.
+    // The values below are the defaults written to a new file.
+    class MarketSettings
+    {
+        const string Stations = "Stations";
+        const string Demand = "Demand";
+        const string Recovery = "RecoveryHours";
+        const string Plentiful = "Plentiful";
+        const string Scarce = "Scarce";
+        const string ExtraOrders = "ExtraOrders";
+        const string Missions = "Missions";
+
+        // Location name for stations that are not on or around a planet.
+        public const string Space = "Space";
+
+        public bool LimitedDemand = true;
+        public bool LocationPrices = true;
+        public float PlentifulPrice = 0.5f;
+        public float MediumPrice = 1f;
+        public float ScarcePrice = 2f;
+        public float IngotBonus = 1.25f;
+        public float ScarceOfferAmount = 0.05f;
+        public float ScarceOfferPrice = 2f;
+        public float DefaultRecoveryHours = 12f;
+
+        // Price of each quarter of the demand, compared with the full price.
+        public readonly float[] StepPrices = { 1f, 0.85f, 0.65f, 0.4f };
+
+        public bool LimitMissions = true;
+        public bool DeliveriesUseDemand = true;
+        public float SlotReturnHours = 2f;
+        public int DeepSpaceSlots = 2;
+        public int OtherSlots = 3;
+
+        public readonly Dictionary<string, int> MissionSlots = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "Miner", 3 },
+            { "Builder", 4 },
+            { "Trader", 5 },
+        };
+
+        // Ore names, measured in ore. Ingots get the amount this ore refines into.
+        readonly Dictionary<string, float> demand = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "Iron", 20000 }, { "Nickel", 20000 }, { "Silicon", 20000 }, { "Ice", 20000 },
+            { "Cobalt", 9000 }, { "Magnesium", 9000 }, { "Silver", 15000 }, { "Gold", 15000 },
+            { "Platinum", 10000 }, { "Uranium", 10000 },
+        };
+
+        readonly Dictionary<string, float> recovery = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "Iron", 6 }, { "Nickel", 6 }, { "Silicon", 6 }, { "Ice", 6 },
+            { "Cobalt", 12 }, { "Magnesium", 12 }, { "Silver", 12 },
+            { "Gold", 24 }, { "Platinum", 24 }, { "Uranium", 24 },
+        };
+
+        // From the ore counts of the "Procedurally Generated Ore" mod. Anything in neither list is medium.
+        readonly Dictionary<string, string> plentiful = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "EarthLike", "Iron,Cobalt,Silicon,Nickel" },
+            { "Moon", "Silicon,Iron,Silver" },
+            { "Mars", "Iron,Platinum" },
+            { "Europa", "Magnesium,Iron" },
+            { "Alien", "Uranium" },
+            { "Titan", "Nickel,Iron,Silicon" },
+            { "Triton", "Iron,Cobalt,Nickel,Silicon,Magnesium" },
+            { "Pertam", "Iron,Cobalt,Silicon,Nickel,Magnesium" },
+            { Space, "Iron,Silver" },
+        };
+
+        readonly Dictionary<string, string> scarce = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "EarthLike", "Silver,Uranium,Gold,Platinum" },
+            { "Moon", "Platinum,Cobalt,Uranium" },
+            { "Mars", "Nickel,Silicon,Cobalt,Uranium,Gold,Silver" },
+            { "Europa", "Uranium,Platinum,Cobalt" },
+            { "Alien", "Iron,Nickel,Silicon,Cobalt,Magnesium,Silver,Platinum" },
+            { "Titan", "Uranium,Magnesium,Cobalt,Gold" },
+            { "Triton", "Uranium,Platinum,Gold" },
+            { "Pertam", "Silver,Uranium,Platinum,Gold" },
+            { Space, "Nickel,Silicon,Cobalt,Magnesium,Gold,Platinum,Uranium" },
+        };
+
+        readonly Dictionary<string, string> extraOrders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "Miner", "Ore/Iron,Ore/Nickel,Ore/Silicon,Ore/Ice" },
+            { "Builder", "Ingot/Iron,Ingot/Nickel,Ingot/Silicon,Ingot/Cobalt" },
+        };
+
+        public enum Supply { Plentiful, Medium, Scarce }
+
+        public Supply SupplyAt(string location, string ore)
+        {
+            if (Contains(plentiful, location, ore))
+                return Supply.Plentiful;
+            return Contains(scarce, location, ore) ? Supply.Scarce : Supply.Medium;
+        }
+
+        public float PriceFactor(Supply supply)
+        {
+            return supply == Supply.Plentiful ? PlentifulPrice : supply == Supply.Scarce ? ScarcePrice : MediumPrice;
+        }
+
+        // 0 = not configured.
+        public float DemandFor(string ore)
+        {
+            float value;
+            return demand.TryGetValue(ore, out value) ? value : 0;
+        }
+
+        public float RecoveryHoursFor(string ore)
+        {
+            float value;
+            return ore != null && recovery.TryGetValue(ore, out value) ? value : DefaultRecoveryHours;
+        }
+
+        public int SlotsFor(string factionType, bool deepSpace)
+        {
+            int slots;
+            if (!MissionSlots.TryGetValue(factionType, out slots))
+                slots = OtherSlots;
+            return deepSpace ? Math.Min(slots, DeepSpaceSlots) : slots;
+        }
+
+        public List<MyDefinitionId> ExtraOrdersFor(string factionType)
+        {
+            var result = new List<MyDefinitionId>();
+            string names;
+            if (!extraOrders.TryGetValue(factionType, out names))
+                return result;
+
+            foreach (string name in Split(names))
+            {
+                MyDefinitionId id;
+                if (MyDefinitionId.TryParse("MyObjectBuilder_" + name, out id))
+                    result.Add(id);
+            }
+            return result;
+        }
+
+        static bool Contains(Dictionary<string, string> lists, string location, string ore)
+        {
+            string names;
+            if (!lists.TryGetValue(location, out names))
+                return false;
+            foreach (string name in Split(names))
+            {
+                if (name.Equals(ore, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        static IEnumerable<string> Split(string names)
+        {
+            foreach (string name in names.Split(','))
+            {
+                string trimmed = name.Trim();
+                if (trimmed != "")
+                    yield return trimmed;
+            }
+        }
+
+        // ---------------------------------------------------------------- file
+
+        public void Read(MyIni ini)
+        {
+            LimitedDemand = ini.Get(Stations, "LimitedDemand").ToBoolean(LimitedDemand);
+            LocationPrices = ini.Get(Stations, "LocationPrices").ToBoolean(LocationPrices);
+            PlentifulPrice = Number(ini, Stations, "PlentifulPrice", PlentifulPrice, 0.01f, 100f);
+            MediumPrice = Number(ini, Stations, "MediumPrice", MediumPrice, 0.01f, 100f);
+            ScarcePrice = Number(ini, Stations, "ScarcePrice", ScarcePrice, 0.01f, 100f);
+            IngotBonus = Number(ini, Stations, "IngotBonus", IngotBonus, 0.01f, 100f);
+            ScarceOfferAmount = Number(ini, Stations, "ScarceOfferAmount", ScarceOfferAmount, 0f, 1f);
+            ScarceOfferPrice = Number(ini, Stations, "ScarceOfferPrice", ScarceOfferPrice, 0.01f, 100f);
+            DefaultRecoveryHours = Number(ini, Stations, "DefaultRecoveryHours", DefaultRecoveryHours, 0.1f, 10000f);
+            for (int i = 0; i < StepPrices.Length; i++)
+                StepPrices[i] = Number(ini, Stations, "PriceOfQuarter" + (i + 1), StepPrices[i], 0.01f, 1f);
+
+            LimitMissions = ini.Get(Missions, "LimitMissions").ToBoolean(LimitMissions);
+            DeliveriesUseDemand = ini.Get(Missions, "DeliveriesUseDemand").ToBoolean(DeliveriesUseDemand);
+            SlotReturnHours = Number(ini, Missions, "SlotReturnHours", SlotReturnHours, 0.1f, 10000f);
+            DeepSpaceSlots = Slots(ini, "DeepSpaceSlots", DeepSpaceSlots);
+            OtherSlots = Slots(ini, "OtherSlots", OtherSlots);
+            foreach (string type in new List<string>(MissionSlots.Keys))
+                MissionSlots[type] = Slots(ini, type + "Slots", MissionSlots[type]);
+
+            ReadNumbers(ini, Demand, demand, 0f, 100000000f);
+            ReadNumbers(ini, Recovery, recovery, 0.1f, 10000f);
+            ReadTexts(ini, Plentiful, plentiful);
+            ReadTexts(ini, Scarce, scarce);
+            ReadTexts(ini, ExtraOrders, extraOrders);
+        }
+
+        public void Write(MyIni ini)
+        {
+            Set(ini, Stations, "LimitedDemand", LimitedDemand,
+                "Stations want a limited amount of each item, and it comes back slowly. false = normal game.");
+            Set(ini, Stations, "LocationPrices", LocationPrices,
+                "Ore and ingot prices depend on what the planet has. Made for the mod Procedurally Generated Ore.\n"
+                + "false = every location pays the same.");
+            Set(ini, Stations, "PlentifulPrice", PlentifulPrice,
+                "Multiplies the preset's sell price for ores in the lists [Plentiful] and [Scarce] below.\n"
+                + "Scarce ores never pay more than in the normal game, unless the preset already does.");
+            Set(ini, Stations, "MediumPrice", MediumPrice, null);
+            Set(ini, Stations, "ScarcePrice", ScarcePrice, null);
+            Set(ini, Stations, "IngotBonus", IngotBonus, "Ingots pay this much compared with the ore they came from.");
+            Set(ini, Stations, "ScarceOfferAmount", ScarceOfferAmount,
+                "Where an ore is scarce, stations sell only this part of the normal maximum, at this many times the price.");
+            Set(ini, Stations, "ScarceOfferPrice", ScarceOfferPrice, null);
+            for (int i = 0; i < StepPrices.Length; i++)
+            {
+                Set(ini, Stations, "PriceOfQuarter" + (i + 1), StepPrices[i],
+                    i == 0 ? "What stations pay for each quarter of their demand. 1 = full price." : null);
+            }
+            Set(ini, Stations, "DefaultRecoveryHours", DefaultRecoveryHours,
+                "Hours until used up demand is back, for everything not listed in [RecoveryHours].\nOnly counts while the world is running.");
+
+            Set(ini, Missions, "LimitMissions", LimitMissions, "Limits how many missions a station offers. false = normal game.");
+            foreach (var pair in MissionSlots)
+                Set(ini, Missions, pair.Key + "Slots", pair.Value, null);
+            Set(ini, Missions, "OtherSlots", OtherSlots, "Every other station type.");
+            Set(ini, Missions, "DeepSpaceSlots", DeepSpaceSlots, "The most any deep space station offers.");
+            Set(ini, Missions, "SlotReturnHours", SlotReturnHours, "Hours until an accepted mission is replaced, one at a time.");
+            Set(ini, Missions, "DeliveriesUseDemand", DeliveriesUseDemand,
+                "Delivery missions use up the same demand as selling. Needs LimitedDemand.");
+
+            foreach (var pair in demand)
+                Set(ini, Demand, pair.Key, pair.Value, null);
+            foreach (var pair in recovery)
+                Set(ini, Recovery, pair.Key, pair.Value, null);
+            foreach (var pair in plentiful)
+                Set(ini, Plentiful, pair.Key, pair.Value, null);
+            foreach (var pair in scarce)
+                Set(ini, Scarce, pair.Key, pair.Value, null);
+            foreach (var pair in extraOrders)
+                Set(ini, ExtraOrders, pair.Key, pair.Value, null);
+
+            // Emptied lists must stay in the file, or they would return to the defaults on the next load.
+            foreach (string section in new[] { Demand, Recovery, Plentiful, Scarce, ExtraOrders })
+            {
+                if (!ini.ContainsSection(section))
+                    ini.AddSection(section);
+            }
+
+            ini.SetSectionComment(Demand, "How much ore one station wants in total. Ingots use the amount this ore refines into.");
+            ini.SetSectionComment(Recovery, "Hours until used up demand is back.");
+            ini.SetSectionComment(Plentiful, "Ores that are common at each planet. Space = asteroid and deep space stations.\nAdd modded planets by their name.");
+            ini.SetSectionComment(Scarce, "Ores that are rare or missing at each planet.");
+            ini.SetSectionComment(ExtraOrders, "Items a station type also buys, on top of the normal game.");
+        }
+
+        static float Number(MyIni ini, string section, string key, float fallback, float min, float max)
+        {
+            float value = ini.Get(section, key).ToSingle(fallback);
+            return Math.Max(min, Math.Min(max, value));
+        }
+
+        static int Slots(MyIni ini, string key, int fallback)
+        {
+            return Math.Max(0, Math.Min(100, ini.Get(Missions, key).ToInt32(fallback)));
+        }
+
+        // A section in the file replaces the whole default list, so entries can be removed too.
+        static void ReadNumbers(MyIni ini, string section, Dictionary<string, float> target, float min, float max)
+        {
+            if (!ini.ContainsSection(section))
+                return;
+            var keys = new List<MyIniKey>();
+            ini.GetKeys(section, keys);
+            target.Clear();
+            foreach (MyIniKey key in keys)
+                target[key.Name] = Math.Max(min, Math.Min(max, ini.Get(key).ToSingle(min)));
+        }
+
+        static void ReadTexts(MyIni ini, string section, Dictionary<string, string> target)
+        {
+            if (!ini.ContainsSection(section))
+                return;
+            var keys = new List<MyIniKey>();
+            ini.GetKeys(section, keys);
+            target.Clear();
+            foreach (MyIniKey key in keys)
+                target[key.Name] = ini.Get(key).ToString();
+        }
+
+        static void Set(MyIni ini, string section, string key, object value, string comment)
+        {
+            ini.Set(section, key, value is bool ? ((bool)value ? "true" : "false") : Convert.ToString(value, CultureInfo.InvariantCulture));
+            if (comment != null)
+                ini.SetComment(section, key, comment);
+        }
+    }
+}

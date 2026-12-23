@@ -1,26 +1,30 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using Sandbox.Definitions;
 using Sandbox.ModAPI;
 using VRage.Game;
 using VRage.Game.Components;
+using VRage.Game.ModAPI;
 using VRage.Game.ModAPI.Ingame.Utilities;
+using VRage.ObjectBuilders;
 using VRage.Utils;
 
 namespace HardEconomy
 {
-    // Scales what NPC stations charge, what they pay, and what missions pay.
-    // It never touches individual items, so anything a station trades is affected, modded or not.
+    // Scales what NPC stations charge, what they pay, and what missions pay, then starts the Economy,
+    // which limits demand and missions per station.
     // NPC trade is decided by the host/server, so only the server changes anything.
-    // Clients just receive the summary text, so /hardeconomy works for everyone.
-    [MySessionComponentDescriptor(MyUpdateOrder.NoUpdate)]
+    // Clients receive the summary text and ask the server for everything else.
+    [MySessionComponentDescriptor(MyUpdateOrder.AfterSimulation)]
     public class HardEconomySession : MySessionComponentBase
     {
         const string FileName = "HardEconomy.ini";
         const string Section = "HardEconomy";
         const string ChatCommand = "/hardeconomy";
         const string SyncId = "HardEconomy.Summary"; // shared space in the save, must be unique
+        const ushort Channel = 41878;                // must differ from every other mod
 
         struct Preset
         {
@@ -54,8 +58,12 @@ namespace HardEconomy
 
         // Definitions outlive the world, so every change is recorded and reverted on unload.
         readonly List<Action> undo = new List<Action>();
+        readonly MarketSettings settings = new MarketSettings();
+        readonly Dictionary<string, StationMarket.TypePrices> normalPrices = new Dictionary<string, StationMarket.TypePrices>();
         string summary = "";
-        bool chatHooked;
+        bool chatHooked, networkHooked;
+        ItemValues values;   // server only
+        Economy economy;     // server only
 
         public override void LoadData()
         {
@@ -71,6 +79,8 @@ namespace HardEconomy
 
             LoadConfig();
 
+            values = new ItemValues(settings.IngotBonus);
+
             int factions = ScaleStations();
             int contracts = ScaleMissions();
 
@@ -84,10 +94,36 @@ namespace HardEconomy
                 Warn("Found no " + (factions == 0 ? "faction" : "mission") + " types to change. A game update may have moved them.");
         }
 
+        public override void BeforeStart()
+        {
+            MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(Channel, OnMessage);
+            networkHooked = true;
+
+            if (MyAPIGateway.Session.IsServer)
+                economy = new Economy(settings, values, normalPrices, BuyPriceMultiplier, SellPriceMultiplier);
+        }
+
+        public override void UpdateAfterSimulation()
+        {
+            if (economy != null)
+                economy.Update();
+        }
+
+        public override void SaveData()
+        {
+            if (economy != null)
+                economy.Save();
+        }
+
         protected override void UnloadData()
         {
             if (chatHooked)
                 MyAPIGateway.Utilities.MessageEntered -= OnChat;
+            if (networkHooked)
+                MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(Channel, OnMessage);
+            if (economy != null)
+                economy.Close();
+            economy = null;
 
             for (int i = undo.Count - 1; i >= 0; i--)
                 undo[i]();
@@ -125,6 +161,10 @@ namespace HardEconomy
             float offerFloor = def.OfferPriceBellowMinimumMultiplier;
             float orderStart = def.OrderPriceStartingMultiplier;
             float orderCap = def.OrderPriceOverMinimumMultiplier;
+            int missions = def.MaxContractCount;
+
+            normalPrices[def.Id.SubtypeName] = new StationMarket.TypePrices { Order = orderStart, Offer = offerStart };
+            AddOrders(def);
 
             undo.Add(() =>
             {
@@ -132,7 +172,11 @@ namespace HardEconomy
                 def.OfferPriceBellowMinimumMultiplier = offerFloor;
                 def.OrderPriceStartingMultiplier = orderStart;
                 def.OrderPriceOverMinimumMultiplier = orderCap;
+                def.MaxContractCount = missions;
             });
+
+            if (settings.LimitMissions)
+                def.MaxContractCount = Math.Min(missions, settings.SlotsFor(def.Id.SubtypeName, false));
 
             // The floor and cap move too, or price drift would pull prices back to vanilla.
             def.OfferPriceStartingMultiplier = offerStart * BuyPriceMultiplier;
@@ -147,6 +191,48 @@ namespace HardEconomy
                 Warn("SellPriceMultiplier=" + SellPriceMultiplier + " lets players buy low at one station and sell high at another ("
                     + def.Id.SubtypeName + "). Lower it to close the loophole.");
             }
+        }
+
+        void AddOrders(MyFactionTypeDefinition def)
+        {
+            var added = new List<SerializableDefinitionId>();
+            var orders = new List<SerializableDefinitionId>();
+            if (def.OrdersList != null)
+                orders.AddRange(def.OrdersList);
+
+            foreach (MyDefinitionId id in settings.ExtraOrdersFor(def.Id.SubtypeName))
+            {
+                if (Contains(orders, id) || values.Definition(id) == null)
+                    continue;
+                orders.Add(id);
+                added.Add(id);
+            }
+            if (added.Count == 0)
+                return;
+
+            def.OrdersList = orders.ToArray();
+
+            // Takes out only what was added, other mods may have changed the list as well.
+            undo.Add(() =>
+            {
+                var left = new List<SerializableDefinitionId>();
+                foreach (SerializableDefinitionId order in def.OrdersList)
+                {
+                    if (!Contains(added, order))
+                        left.Add(order);
+                }
+                def.OrdersList = left.ToArray();
+            });
+        }
+
+        static bool Contains(List<SerializableDefinitionId> list, MyDefinitionId id)
+        {
+            foreach (SerializableDefinitionId entry in list)
+            {
+                if (((MyDefinitionId)entry).Equals(id))
+                    return true;
+            }
+            return false;
         }
 
         int ScaleMissions()
@@ -224,6 +310,7 @@ namespace HardEconomy
                     Warn("Unknown preset '" + wanted + "' in " + FileName + ", using Hard. Choose Tough, Hard, Brutal or Custom.");
                     return;
                 }
+                settings.Read(ini);
             }
 
             ini.Clear();
@@ -237,6 +324,7 @@ namespace HardEconomy
                 "The three numbers below are only used with Preset=Custom.\nWhat stations charge you. 1 = normal, 2 = double.");
             Write(ini, "SellPriceMultiplier", customSell, "What stations pay you. 1 = normal, 0.5 = half.");
             Write(ini, "MissionPayMultiplier", customMissions, "Mission payouts. 1 = normal, 0.5 = half.");
+            settings.Write(ini);
 
             using (TextWriter file = MyAPIGateway.Utilities.WriteFileInWorldStorage(FileName, typeof(HardEconomySession)))
                 file.Write(ini.ToString());
@@ -284,11 +372,56 @@ namespace HardEconomy
 
         void OnChat(string message, ref bool sendToOthers)
         {
-            if (!message.Trim().Equals(ChatCommand, StringComparison.OrdinalIgnoreCase))
+            string text = message.Trim();
+            if (!text.Equals(ChatCommand, StringComparison.OrdinalIgnoreCase)
+                && !text.StartsWith(ChatCommand + " ", StringComparison.OrdinalIgnoreCase))
                 return;
 
             sendToOthers = false;
-            MyAPIGateway.Utilities.ShowMessage("Hard Economy", summary);
+            string command = text.Substring(ChatCommand.Length).Trim().ToLowerInvariant();
+
+            if (command == "")
+                Show(summary + "\nMore: " + ChatCommand + " station, " + ChatCommand + " report");
+            else if (MyAPIGateway.Session.IsServer)
+                Show(Answer(command, MyAPIGateway.Session.Player));
+            else
+                MyAPIGateway.Multiplayer.SendMessageToServer(Channel, Encoding.UTF8.GetBytes(command));
+        }
+
+        // The server gets a command from a player, a player gets the answer from the server.
+        void OnMessage(ushort channel, byte[] data, ulong sender, bool fromServer)
+        {
+            if (!MyAPIGateway.Session.IsServer)
+            {
+                if (fromServer)
+                    Show(Encoding.UTF8.GetString(data));
+                return;
+            }
+            if (data.Length > 100)
+                return;
+
+            var players = new List<IMyPlayer>();
+            MyAPIGateway.Players.GetPlayers(players, player => player.SteamUserId == sender);
+            if (players.Count == 0)
+                return;
+            string answer = Answer(Encoding.UTF8.GetString(data), players[0]);
+            MyAPIGateway.Multiplayer.SendMessageTo(Channel, Encoding.UTF8.GetBytes(answer), sender);
+        }
+
+        string Answer(string command, IMyPlayer player)
+        {
+            if (economy == null)
+                return "Still starting, try again in a moment.";
+            if (command == "station")
+                return player == null ? "Only works for players in the world." : economy.DescribeNearest(player.GetPosition());
+            if (command == "report")
+                return economy.Report();
+            return "Unknown command. Use " + ChatCommand + ", " + ChatCommand + " station or " + ChatCommand + " report.";
+        }
+
+        static void Show(string text)
+        {
+            MyAPIGateway.Utilities.ShowMessage("Hard Economy", text);
         }
 
         static void Log(string text)
