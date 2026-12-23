@@ -38,6 +38,11 @@ not run in the game yet.
 - **Vrakro, the auction LCD app.** On any LCD, set *Content* to *Apps* and pick *Vrakro wreck auctions*. It shows the
   wreck, the highest bid, the time left and the station. Middle-click the screen from up to 5 m away to open
   the auction window with its bid button.
+- **Shipyards.** Each builder faction turns one of its stations in space and one on a planet into a shipyard, which sells
+  40 more ships than usual: the ones other stations sell, cargo ships, drifting ships, drones and pirate ships, modded ones
+  included. A ship nobody buys leaves after 8 hours of play and another takes its place, so in time every one comes up.
+  Only ships that work at that location are sold. Prices follow the preset and include any cargo on board. Type
+  `/shipyard` to find the nearest ones.
 
 The preset's buy multiplier covers everything stations sell, including ships, which the game prices separately.
 
@@ -47,6 +52,9 @@ The preset's buy multiplier covers everything stations sell, including ships, wh
 - `/hardeconomy station` shows what the nearest station buys and how much demand is used up.
 - `/hardeconomy report` shows counters that help to check that the mod works.
 - `/auction` shows the auction, `/auction bid <amount>` bids and `/auction claim` collects a won wreck.
+- `/shipyard` lists the three nearest shipyards and marks the first on your HUD, `/shipyard 2` marks the second.
+- Admins only: `/shipyard here` makes the station you are at a shipyard, or stops it, `/shipyard restock` changes all its
+  ships, `/shipyard report` shows counters.
 - Admins only: `/auction start`, `/auction finish`, `/auction list`, `/auction wreck <number>`.
 
 ## Install
@@ -60,7 +68,7 @@ The preset's buy multiplier covers everything stations sell, including ships, wh
 Edit `HardEconomy.ini` inside the world's `Storage` folder, set `Preset=` to one of the names above,
 then reload the world. The multipliers and `BountyRarity` at the top of that file are only used with `Preset=Custom`.
 The amounts, recovery times, location lists and mission limits are in the same file, and each feature
-can be switched off there. Auctions have their own file, `HardEconomyAuctions.ini`.
+can be switched off there. Auctions have their own file, `HardEconomyAuctions.ini`, and so do shipyards, `HardEconomyShipyards.ini`.
 A brand new world gets this file the second time it is loaded.
 
 Component prices, the extra orders and the auction item show up when a station restocks. Ore and ingot prices change right away.

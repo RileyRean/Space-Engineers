@@ -299,7 +299,7 @@ namespace HardEconomy
 
         // ---------------------------------------------------------------- the listing in the store's Buy tab
 
-        static List<MyFactionTypeDefinition> FactionTypes()
+        internal static List<MyFactionTypeDefinition> FactionTypes()
         {
             var types = new List<MyFactionTypeDefinition>();
             foreach (var definition in MyDefinitionManager.Static.GetAllDefinitions())

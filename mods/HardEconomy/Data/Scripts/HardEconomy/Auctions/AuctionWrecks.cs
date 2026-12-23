@@ -160,7 +160,7 @@ namespace HardEconomy
         }
 
         // Far too valuable or special to hand out.
-        static bool IsSpecial(string name)
+        internal static bool IsSpecial(string name)
         {
             return name.Contains("Prototech") || name.Contains("SafeZone") || name.Contains("ZoneChip");
         }
@@ -308,7 +308,7 @@ namespace HardEconomy
         }
 
         // The corners of a grid around its own origin, in metres.
-        static bool Extent(MyObjectBuilder_CubeGrid grid, out Vector3 low, out Vector3 high)
+        internal static bool Extent(MyObjectBuilder_CubeGrid grid, out Vector3 low, out Vector3 high)
         {
             float cell = grid.GridSizeEnum == MyCubeSize.Large ? 2.5f : 0.5f;
             low = new Vector3(float.MaxValue);
@@ -416,7 +416,7 @@ namespace HardEconomy
         }
 
         // Parts go into a block in a fixed order, so a half built block only holds the first ones.
-        void AddParts(MyCubeBlockDefinition type, float built, ref double value, ref double fullValue)
+        internal void AddParts(MyCubeBlockDefinition type, float built, ref double value, ref double fullValue)
         {
             double strength = 0;
             foreach (MyCubeBlockDefinition.Component part in type.Components)
@@ -438,7 +438,7 @@ namespace HardEconomy
         }
 
         // The game's own base price: either set on the item, or worked out from what it is made of.
-        long PriceOf(MyDefinitionId id)
+        internal long PriceOf(MyDefinitionId id)
         {
             long price;
             if (prices.TryGetValue(id, out price))
