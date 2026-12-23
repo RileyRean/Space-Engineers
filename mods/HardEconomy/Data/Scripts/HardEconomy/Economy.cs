@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using Sandbox.ModAPI;
 using VRageMath;
@@ -17,6 +18,7 @@ namespace HardEconomy
         const int SaveTicks = 60 * TicksPerSecond;
         const int RecoveryTicks = 10 * 60 * TicksPerSecond; // ten minutes, like the game's own restock
         const string TimePrefix = "T;";
+        const string PayPrefix = "P;"; // the mission pay the current missions were made with
 
         readonly StationMarket market;
         readonly MissionBoard missions;
@@ -24,9 +26,13 @@ namespace HardEconomy
 
         int ticks, next;
         int recoveryTicks;
+        readonly string missionPay;
 
-        public Economy(MarketSettings settings, ItemValues values, Dictionary<string, StationMarket.TypePrices> normalPrices, float buy, float sell)
+        public Economy(MarketSettings settings, ItemValues values, Dictionary<string, StationMarket.TypePrices> normalPrices, float buy, float sell, float missionPay)
         {
+            this.missionPay = missionPay.ToString(CultureInfo.InvariantCulture);
+            string savedPay = "1";
+
             market = new StationMarket(settings, values, normalPrices, buy, sell);
             missions = new MissionBoard(settings, market);
 
@@ -37,9 +43,13 @@ namespace HardEconomy
                 {
                     if (line.StartsWith(TimePrefix))
                         int.TryParse(line.Substring(TimePrefix.Length), out recoveryTicks);
+                    else if (line.StartsWith(PayPrefix))
+                        savedPay = line.Substring(PayPrefix.Length);
                 }
                 market.Load(saved);
             }
+            if (savedPay != this.missionPay)
+                missions.ClearOldMissions();
         }
 
         public void Update()
@@ -84,6 +94,7 @@ namespace HardEconomy
         {
             var text = new StringBuilder();
             text.Append(TimePrefix).Append(recoveryTicks).Append('\n');
+            text.Append(PayPrefix).Append(missionPay).Append('\n');
             market.Save(text);
             MyAPIGateway.Utilities.SetVariable<string>(SaveId, text.ToString());
         }

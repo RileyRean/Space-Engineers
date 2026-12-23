@@ -100,7 +100,7 @@ namespace HardEconomy
             networkHooked = true;
 
             if (MyAPIGateway.Session.IsServer)
-                economy = new Economy(settings, values, normalPrices, BuyPriceMultiplier, SellPriceMultiplier);
+                economy = new Economy(settings, values, normalPrices, BuyPriceMultiplier, SellPriceMultiplier, MissionPayMultiplier);
         }
 
         public override void UpdateAfterSimulation()

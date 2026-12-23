@@ -15,13 +15,27 @@ namespace HardEconomy
         readonly List<IMyContract> offered = new List<IMyContract>();
         readonly Random random = new Random();
 
+        // Stations whose missions were made with other pay settings.
+        readonly HashSet<long> outdated = new HashSet<long>();
+
         // For /hardeconomy report.
-        int accepted, deliveries, removed, removedNoDemand, failed;
+        int removedOldPay, accepted, deliveries, removed, removedNoDemand, failed;
 
         public MissionBoard(MarketSettings settings, StationMarket market)
         {
             this.settings = settings;
             this.market = market;
+        }
+
+        // The pay of a mission is fixed when the game creates it, so old ones are cleared once.
+        // The game fills the boards again within ten minutes. Accepted missions stay as they are.
+        public void ClearOldMissions()
+        {
+            foreach (var pair in MyAPIGateway.Session.Factions.Factions)
+            {
+                foreach (IMyFactionStation station in pair.Value.Stations)
+                    outdated.Add(station.Id);
+            }
         }
 
         bool SharesDemand { get { return settings.DeliveriesUseDemand && settings.LimitedDemand; } }
@@ -36,6 +50,15 @@ namespace HardEconomy
             }
 
             CountAccepted(station);
+
+            if (outdated.Remove(station.Game.Id))
+            {
+                for (int i = offered.Count - 1; i >= 0; i--)
+                {
+                    if (Remove(i))
+                        removedOldPay++;
+                }
+            }
 
             if (SharesDemand)
             {
@@ -115,10 +138,10 @@ namespace HardEconomy
 
         static bool IsDelivery(IMyContract contract, out MyDefinitionId item, out int amount)
         {
-            var condition = contract.ContractCondition as IMyContractConditionDeliverItems;
+            // Not the contract's condition: salvage missions also bring back an item, but it is not something stations buy.
             var acquisition = contract as IMyContractAcquisition;
-            item = condition != null ? condition.ItemType : acquisition != null ? acquisition.ItemTypeId : default(MyDefinitionId);
-            amount = condition != null ? condition.ItemAmount : acquisition != null ? acquisition.ItemAmount : 0;
+            item = acquisition == null ? default(MyDefinitionId) : acquisition.ItemTypeId;
+            amount = acquisition == null ? 0 : acquisition.ItemAmount;
             return amount > 0;
         }
 
@@ -138,6 +161,7 @@ namespace HardEconomy
         {
             return "Missions: " + accepted + " accepted, " + deliveries + " of them deliveries"
                 + "\nMissions removed: " + removed + " over the limit, " + removedNoDemand + " without demand, "
+                + removedOldPay + " with old pay, "
                 + failed + " could not be removed";
         }
     }
