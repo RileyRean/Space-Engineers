@@ -18,3 +18,4 @@ Only add the folders a mod needs. For testing, copy the mod folder to `%APPDATA%
 | Mod | What it does | Status |
 |---|---|---|
 | [HardEconomy](HardEconomy/) | Makes NPC stations charge more and pay less, modded items included, and cuts mission payouts | Simulator only |
+| [HardEconomyStationTest](HardEconomyStationTest/) | Throwaway test: can a script limit what an NPC station buys? | Simulator only |
