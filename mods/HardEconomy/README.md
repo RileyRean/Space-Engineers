@@ -5,11 +5,12 @@ trade, including modded items, because it scales the stations' own pricing inste
 
 **Simulator only**: compiled and tested against stand-in game classes, not yet confirmed in the game.
 
-| Setting | Default | Meaning |
-|---|---|---|
-| `BuyPriceMultiplier` | 2.5 | What stations charge you, compared with normal |
-| `SellPriceMultiplier` | 0.5 | What stations pay you, compared with normal |
-| `MissionPayMultiplier` | 0.5 | Mission payouts, compared with normal |
+| Preset | You pay | You receive | Missions |
+|---|---|---|---|
+| Tough | x1.5 | x0.75 | x0.75 |
+| **Hard** (default) | x2.5 | x0.5 | x0.5 |
+| Brutal | x4 | x0.25 | x0.35 |
+| Custom | your own numbers | | |
 
 ## Install
 
@@ -19,10 +20,18 @@ trade, including modded items, because it scales the stations' own pricing inste
 
 ## Change the settings
 
-Edit `HardEconomy.ini` inside the world's `Storage` folder, then reload the world.
+Edit `HardEconomy.ini` inside the world's `Storage` folder, set `Preset=` to one of the names above,
+then reload the world. The three multipliers in that file are only used with `Preset=Custom`.
 A brand new world gets this file the second time it is loaded.
 
 Stations keep their current listings until they restock, so new prices take a while to show up.
+
+## Multiplayer
+
+Multiplayer needs the Workshop version, because joining players cannot download a mod from your
+local Mods folder. For testing, publish it with friends-only visibility.
+
+The host or dedicated server applies the settings for everyone, and anyone can type `/hardeconomy` to see what is active. Only whoever runs the server can change it.
 
 ## Known limits
 

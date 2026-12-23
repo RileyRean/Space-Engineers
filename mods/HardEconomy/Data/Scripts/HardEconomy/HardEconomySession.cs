@@ -12,15 +12,42 @@ namespace HardEconomy
 {
     // Scales what NPC stations charge, what they pay, and what missions pay.
     // It never touches individual items, so anything a station trades is affected, modded or not.
-    // NPC trade is decided by the host/server, so nothing runs on clients.
+    // NPC trade is decided by the host/server, so only the server changes anything.
+    // Clients just receive the summary text, so /hardeconomy works for everyone.
     [MySessionComponentDescriptor(MyUpdateOrder.NoUpdate)]
     public class HardEconomySession : MySessionComponentBase
     {
         const string FileName = "HardEconomy.ini";
         const string Section = "HardEconomy";
         const string ChatCommand = "/hardeconomy";
+        const string SyncId = "HardEconomy.Summary"; // shared space in the save, must be unique
 
-        // Defaults, used until the world has its own config file.
+        struct Preset
+        {
+            public readonly string Name;
+            public readonly float Buy, Sell, Missions;
+
+            public Preset(string name, float buy, float sell, float missions)
+            {
+                Name = name;
+                Buy = buy;
+                Sell = sell;
+                Missions = missions;
+            }
+        }
+
+        const string CustomPreset = "Custom";
+
+        static readonly Preset[] Presets =
+        {
+            new Preset("Tough", 1.5f, 0.75f, 0.75f),
+            new Preset("Hard", 2.5f, 0.5f, 0.5f),
+            new Preset("Brutal", 4f, 0.25f, 0.35f),
+        };
+
+        string presetName = "Hard";
+
+        // What is actually applied. These start as Hard, used until the world has its own config file.
         float BuyPriceMultiplier = 2.5f;
         float SellPriceMultiplier = 0.5f;
         float MissionPayMultiplier = 0.5f;
@@ -32,8 +59,15 @@ namespace HardEconomy
 
         public override void LoadData()
         {
+            MyAPIGateway.Utilities.MessageEntered += OnChat;
+            chatHooked = true;
+
             if (!MyAPIGateway.Session.IsServer)
+            {
+                if (!MyAPIGateway.Utilities.GetVariable<string>(SyncId, out summary))
+                    summary = "The server did not send its settings.";
                 return;
+            }
 
             LoadConfig();
 
@@ -41,15 +75,13 @@ namespace HardEconomy
             int contracts = ScaleMissions();
 
             summary = string.Format(
-                "Buying costs x{0}, selling pays x{1}, missions pay x{2}. Changed {3} faction types and {4} mission types.",
-                BuyPriceMultiplier, SellPriceMultiplier, MissionPayMultiplier, factions, contracts);
+                "{0}: buying costs x{1}, selling pays x{2}, missions pay x{3}. Changed {4} faction types and {5} mission types.",
+                presetName, BuyPriceMultiplier, SellPriceMultiplier, MissionPayMultiplier, factions, contracts);
             Log(summary);
+            MyAPIGateway.Utilities.SetVariable<string>(SyncId, summary); // sent to players as they join
 
             if (factions == 0 || contracts == 0)
                 Warn("Found no " + (factions == 0 ? "faction" : "mission") + " types to change. A game update may have moved them.");
-
-            MyAPIGateway.Utilities.MessageEntered += OnChat;
-            chatHooked = true;
         }
 
         protected override void UnloadData()
@@ -164,6 +196,9 @@ namespace HardEconomy
             }
 
             var ini = new MyIni();
+            float customBuy = BuyPriceMultiplier;
+            float customSell = SellPriceMultiplier;
+            float customMissions = MissionPayMultiplier;
 
             if (MyAPIGateway.Utilities.FileExistsInWorldStorage(FileName, typeof(HardEconomySession)))
             {
@@ -175,25 +210,64 @@ namespace HardEconomy
                 if (!ini.TryParse(text, out result))
                 {
                     // Leave the file alone so the typo can be fixed.
-                    Warn("Could not read " + FileName + ", using defaults. " + result.ToString());
+                    Warn("Could not read " + FileName + ", using the Hard preset. " + result.ToString());
                     return;
                 }
 
-                BuyPriceMultiplier = Read(ini, "BuyPriceMultiplier", BuyPriceMultiplier, 0.01f, 100f);
-                SellPriceMultiplier = Read(ini, "SellPriceMultiplier", SellPriceMultiplier, 0.01f, 100f);
-                MissionPayMultiplier = Read(ini, "MissionPayMultiplier", MissionPayMultiplier, 0f, 100f);
+                customBuy = Read(ini, "BuyPriceMultiplier", customBuy, 0.01f, 100f);
+                customSell = Read(ini, "SellPriceMultiplier", customSell, 0.01f, 100f);
+                customMissions = Read(ini, "MissionPayMultiplier", customMissions, 0f, 100f);
+
+                string wanted = ini.Get(Section, "Preset").ToString(presetName).Trim();
+                if (!ApplyPreset(wanted, customBuy, customSell, customMissions))
+                {
+                    Warn("Unknown preset '" + wanted + "' in " + FileName + ", using Hard. Choose Tough, Hard, Brutal or Custom.");
+                    return;
+                }
             }
 
             ini.Clear();
-            Write(ini, "BuyPriceMultiplier", BuyPriceMultiplier,
-                "What stations charge you. 1 = normal, 2 = double.");
-            Write(ini, "SellPriceMultiplier", SellPriceMultiplier,
-                "What stations pay you. 1 = normal, 0.5 = half.");
-            Write(ini, "MissionPayMultiplier", MissionPayMultiplier,
-                "Mission payouts. 1 = normal, 0.5 = half.");
+            ini.Set(Section, "Preset", presetName);
+            ini.SetComment(Section, "Preset",
+                "Tough, Hard, Brutal or Custom. Reload the world after changing it.\n"
+                + "Tough:  buy x1.5, sell x0.75, missions x0.75\n"
+                + "Hard:   buy x2.5, sell x0.5,  missions x0.5\n"
+                + "Brutal: buy x4,   sell x0.25, missions x0.35");
+            Write(ini, "BuyPriceMultiplier", customBuy,
+                "The three numbers below are only used with Preset=Custom.\nWhat stations charge you. 1 = normal, 2 = double.");
+            Write(ini, "SellPriceMultiplier", customSell, "What stations pay you. 1 = normal, 0.5 = half.");
+            Write(ini, "MissionPayMultiplier", customMissions, "Mission payouts. 1 = normal, 0.5 = half.");
 
             using (TextWriter file = MyAPIGateway.Utilities.WriteFileInWorldStorage(FileName, typeof(HardEconomySession)))
                 file.Write(ini.ToString());
+        }
+
+        bool ApplyPreset(string name, float customBuy, float customSell, float customMissions)
+        {
+            if (name.Equals(CustomPreset, StringComparison.OrdinalIgnoreCase))
+            {
+                Use(new Preset(CustomPreset, customBuy, customSell, customMissions));
+                return true;
+            }
+
+            foreach (Preset preset in Presets)
+            {
+                if (name.Equals(preset.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    Use(preset);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        void Use(Preset preset)
+        {
+            presetName = preset.Name;
+            BuyPriceMultiplier = preset.Buy;
+            SellPriceMultiplier = preset.Sell;
+            MissionPayMultiplier = preset.Missions;
         }
 
         static float Read(MyIni ini, string key, float fallback, float min, float max)
