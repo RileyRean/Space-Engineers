@@ -44,6 +44,11 @@ The rest compiles against the real game files and passes tests with stand-in gam
 - **Limited missions.** Mining stations offer 3 missions, builders 4, traders 5, others 3, and deep space
   stations at most 2. An accepted mission is replaced after 2 hours. Delivery missions use up the same
   demand as selling.
+- **Pirates come after your cargo.** Courier missions (packages) and hauling missions (containers) can attract pirates on
+  the way: 25% of low risk missions, 50% of medium and 75% of high risk ones, which can be attacked twice. The normal game
+  has this too, but rarely and so late that most trips are over first. Attacks happen in space, more than 10 km from both
+  stations, after 30 seconds to 4 minutes of flight there. The risk is shown when you accept, and a message appears when
+  pirates arrive, 500 m away. Nobody is attacked while offline.
 - **Rarer tough bounties.** The better a bounty target pays, the rarer it is. In Hard, a target that pays 5 times
   as much comes up 5 times less often.
 - **Wreck auctions.** Four auctions run at the same time, at different stations around the players. One ends about
@@ -85,6 +90,9 @@ The preset's buy multiplier covers everything stations sell, including ships, wh
 - `/shipyard` lists the three nearest shipyards and marks the first on your HUD, `/shipyard 2` marks the second.
 - Admins only: `/shipyard here` makes the station you are at a shipyard, or stops it, `/shipyard restock` changes all its
   ships, `/shipyard report` shows counters.
+- `/ambush` shows how likely pirates are, and whether something in the world keeps them away.
+- Admins only: `/ambush now` sends pirates to you, `/ambush next` makes the next courier or hauling mission certain to be
+  attacked soon after you leave, `/ambush report` shows counters.
 - Admins only, for testing auctions: `/auction start` (add `bargain`, `kept` or `cargo` to choose), `/auction finish`
   (add a number or `all`), `/auction list`, `/auction wreck <number>`.
 
@@ -99,7 +107,8 @@ The preset's buy multiplier covers everything stations sell, including ships, wh
 Edit `HardEconomy.ini` inside the world's `Storage` folder, set `Preset=` to one of the names above,
 then reload the world. The multipliers and `BountyRarity` at the top of that file are only used with `Preset=Custom`.
 The amounts, recovery times, location lists and mission limits are in the same file, and each feature
-can be switched off there. Auctions have their own file, `HardEconomyAuctions.ini`, and so do shipyards, `HardEconomyShipyards.ini`.
+can be switched off there. Auctions have their own file, `HardEconomyAuctions.ini`, so do shipyards, `HardEconomyShipyards.ini`, and pirate
+attacks, `HardEconomyAmbushes.ini`.
 A brand new world gets this file the second time it is loaded.
 
 Component prices and the extra orders show up when a station restocks. Ore and ingot prices change right away.
@@ -113,6 +122,9 @@ The host or dedicated server applies the settings for everyone, and anyone can t
 
 ## Known limits
 
+- Pirates never attack cargo missions in a planet's gravity, and a short trip or a jump straight to the other station can be
+  over before they come. They need Pirate PCU above 0 in the world settings. The game does not check for asteroids where
+  they appear.
 - Player-owned stores set their own prices and are not affected. Neither are store blocks on NPC ships and bases that
   are not economy stations.
 - "Obtain and deliver" missions still pay the item's normal value; only their base reward is scaled.
