@@ -50,7 +50,7 @@ namespace HardEconomy
         // The game is asked to ignore the left button while the player looks at an app, see ReadInput.
         static bool leftTaken, leftMayBeStuck;
 
-        protected readonly IMyTerminalBlock Block;
+        protected new readonly IMyTerminalBlock Block; // the game's own one is only the in-game script interface
         readonly StringBuilder measured = new StringBuilder();
         MySpriteDrawFrame frame;
         Vector2 corner;
