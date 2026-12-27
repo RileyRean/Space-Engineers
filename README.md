@@ -15,6 +15,7 @@ Programmable Block scripts and mods for Space Engineers 1.
 | Mod | What it does | Status |
 |---|---|---|
 | [HardEconomy](mods/HardEconomy/) | Makes NPC stations charge more and pay less, modded items included, and cuts mission payouts | Simulator only |
+| [SharedCargo](mods/SharedCargo/) | Makes all cargo containers on a ship or station share one storage limit, but not across connectors | Simulator only |
 
 **Simulator only** means tested outside the game, not yet confirmed in it. Change it to **Tested in game** once it is.
 
