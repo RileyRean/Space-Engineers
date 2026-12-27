@@ -69,6 +69,14 @@ The rest compiles against the real game files and passes tests with stand-in gam
   Each further click marks the next station. At a station, where screens cannot be used, type `/prices`. All stations are
   listed except those that are hostile to you, also ones you have not visited. Prices are the ones in the store window, without
   ships. They refresh about once a minute while you look, and right away when you click.
+- **Faction stocks, on LCDs.** Buy and sell shares of every faction that has stations. On any LCD, set *Content* to *Apps*
+  and pick *Faction stocks*. Open a faction to see its price over 24 hours of play and what moved it, choose an amount, and
+  click *Buy* or *Sell* twice. A share starts at 100 credits. Trading at a faction's stations raises its price, 1 credit for every
+  200,000, up to 10 credits in 6 hours of play. Prices also move at random every 30 minutes of play, and news moves them more.
+  On average that wins nothing, so shares pay off only if players work for the faction. Buying and selling cost 3% each, and
+  a player can own 20,000 shares per faction. Below 20 credits a faction goes bankrupt and its shares are worthless.
+  Factions that are hostile to you sell you no shares. Prices stand still while nobody is playing. Missions, jobs against
+  a faction and rivals are built in, but nothing uses them until the faction missions are added.
 - **Shipyards.** Each builder, military and pirate faction that has stations turns one in space and one on a planet
   into a shipyard. It has about 40 ships for sale at a time, more than twice as many as other stations: the ones other
   stations sell, cargo ships, drifting ships, drones and pirate ships, modded ones included. A ship nobody buys leaves
@@ -90,6 +98,9 @@ The preset's buy multiplier covers everything stations sell, including ships, wh
 - `/shipyard` lists the three nearest shipyards and marks the first on your HUD, `/shipyard 2` marks the second.
 - Admins only: `/shipyard here` makes the station you are at a shipyard, or stops it, `/shipyard restock` changes all its
   ships, `/shipyard report` shows counters.
+- `/stocks` lists the share prices of all factions and what you own.
+- Admins only, for testing: `/stocks move 10` moves prices as if 10 times 30 minutes passed, `/stocks help 1` and `/stocks harm 1`
+  act like a mission for or against number 1 of the `/stocks` list.
 - `/ambush` shows how likely pirates are, and whether something in the world keeps them away.
 - Admins only: `/ambush now` sends pirates to you, `/ambush next` makes the next courier or hauling mission certain to be
   attacked soon after you leave, `/ambush report` shows counters.
@@ -107,8 +118,8 @@ The preset's buy multiplier covers everything stations sell, including ships, wh
 Edit `HardEconomy.ini` inside the world's `Storage` folder, set `Preset=` to one of the names above,
 then reload the world. The multipliers and `BountyRarity` at the top of that file are only used with `Preset=Custom`.
 The amounts, recovery times, location lists and mission limits are in the same file, and each feature
-can be switched off there. Auctions have their own file, `HardEconomyAuctions.ini`, so do shipyards, `HardEconomyShipyards.ini`, and pirate
-attacks, `HardEconomyAmbushes.ini`.
+can be switched off there. Auctions have their own file, `HardEconomyAuctions.ini`, so do shipyards, `HardEconomyShipyards.ini`, pirate
+attacks, `HardEconomyAmbushes.ini`, and the stock market, `HardEconomyStocks.ini`.
 A brand new world gets this file the second time it is loaded.
 
 Component prices and the extra orders show up when a station restocks. Ore and ingot prices change right away.

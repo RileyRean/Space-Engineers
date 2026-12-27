@@ -106,6 +106,9 @@ namespace HardEconomy
         // A new ship price must reach the save at once, or it would be raised again after a reload.
         public bool SaveNow;
 
+        // A player bought from or sold to a station of this faction, for this many credits. For the stock market.
+        public Action<long, long> Traded;
+
         // For /hardeconomy report.
         int shipsRaised, offersRaised, shipsSold;
         int salesByEvent, salesByCounting, putBack, putBackAway, failed, keptAfterLoad, lostAfterLoad;
@@ -241,18 +244,19 @@ namespace HardEconomy
                 listing.PricePerUnit = ToPrice(full);
 
             if (settings.LimitedStock)
-                LimitShip(ship, listing, ToPrice(full));
+                LimitShip(station, ship, listing, ToPrice(full));
         }
 
         // The game offers a sold ship again at its next restock, for a bit more each time.
         // New listings of our shipyards also start with none for sale, so only a change counts as sold.
-        void LimitShip(Ship ship, IMyStoreItem listing, int price)
+        void LimitShip(Station station, Ship ship, IMyStoreItem listing, int price)
         {
             if (ship.SoldHours <= 0 && ship.ForSale && listing.Amount <= 0)
             {
                 ship.SoldHours = settings.ShipRecoveryHours;
                 SaveNow = true;
                 shipsSold++;
+                ReportTrade(station, price);
             }
             if (ship.SoldHours > 0)
             {
@@ -336,7 +340,7 @@ namespace HardEconomy
 
             Entry entry;
             if (!station.Offers.TryGetValue(id, out entry))
-                station.Offers[id] = entry = NewEntry(id, true);
+                station.Offers[id] = entry = NewEntry(station, id, true);
 
             ItemValues.Resource resource;
             bool scarce = settings.LocationPrices && values.TryGetResource(id, out resource)
@@ -396,7 +400,8 @@ namespace HardEconomy
                 && listing.Amount < entry.SetAmount && listing.PricePerUnit == entry.SetPrice)
             {
                 salesByCounting++;
-                CountSale(entry, entry.SetAmount - listing.Amount, "noticed by counting");
+                int sold = entry.SetAmount - listing.Amount;
+                CountSale(station, entry, sold, (long)sold * entry.SetPrice, "noticed by counting");
             }
 
             bool same = listing.Amount == entry.SetAmount && listing.PricePerUnit == entry.SetPrice;
@@ -463,18 +468,25 @@ namespace HardEconomy
                 listing.OnTransaction += entry.Handler;
         }
 
-        void OnSale(Entry entry, int amount, long total)
+        void OnSale(Station station, Entry entry, int amount, long total)
         {
             salesByEvent++;
-            CountSale(entry, amount, total + " credits in total");
+            CountSale(station, entry, amount, total, total + " credits in total");
         }
 
-        void CountSale(Entry entry, int amount, string how)
+        void CountSale(Station station, Entry entry, int amount, long total, string how)
         {
+            ReportTrade(station, total);
             lastSale = amount + " " + ShortName(entry.Item) + (entry.IsOffer ? " bought from" : " sold to")
                 + " a station, listed at " + entry.SetPrice + " each, " + how;
             entry.Used = Math.Min(entry.Max, entry.Used + amount);
             entry.SetAmount = Math.Max(0, entry.SetAmount - amount);
+        }
+
+        void ReportTrade(Station station, long credits)
+        {
+            if (Traded != null)
+                Traded(station.Faction, credits);
         }
 
         // ---------------------------------------------------------------- total trade
@@ -540,7 +552,7 @@ namespace HardEconomy
         {
             Entry entry;
             if (!station.Orders.TryGetValue(id, out entry))
-                station.Orders[id] = entry = NewEntry(id, false);
+                station.Orders[id] = entry = NewEntry(station, id, false);
             if (entry.Demand <= 0)
                 entry.Max = entry.Demand = FullDemand(id, listedAmount);
             return entry;
@@ -562,10 +574,10 @@ namespace HardEconomy
             return Math.Max(1, Math.Min(demand, Math.Floor(settings.MostPerOrder * (double)sell / (fullPrice * average))));
         }
 
-        Entry NewEntry(MyDefinitionId id, bool isOffer)
+        Entry NewEntry(Station station, MyDefinitionId id, bool isOffer)
         {
             var entry = new Entry { Item = id, IsOffer = isOffer };
-            entry.Handler = (sold, left, total, owner, customer) => OnSale(entry, sold, total);
+            entry.Handler = (sold, left, total, owner, customer) => OnSale(station, entry, sold, total);
             return entry;
         }
 
@@ -886,7 +898,8 @@ namespace HardEconomy
                     || !int.TryParse(parts[6], out amount) || !int.TryParse(parts[7], out price))
                     continue;
 
-                Entry entry = NewEntry(item, parts[0] == "S");
+                Station station = GetOrAdd(id);
+                Entry entry = NewEntry(station, item, parts[0] == "S");
                 entry.Used = used;
                 entry.Step = Math.Max(0, Math.Min(4, step));
                 entry.FullPrice = fullPrice;
@@ -897,7 +910,6 @@ namespace HardEconomy
                 entry.Max = used + amount;
                 if (!entry.IsOffer) // saves from older versions stop before the demand
                     entry.Max = entry.Demand = FullDemand(item, parts.Length > 8 && Number(parts[8], out demand) ? (int)demand : amount);
-                Station station = GetOrAdd(id);
                 (entry.IsOffer ? station.Offers : station.Orders)[item] = entry;
             }
         }
