@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Definitions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <PhysicalItems>
+    <!-- Not used any more: bidding is on LCD screens. Kept so that worlds with this item still load; the script removes what is left of it. -->
+    <PhysicalItem xsi:type="MyObjectBuilder_PhysicalItemDefinition">
+      <Id>
+        <TypeId>PhysicalObject</TypeId>
+        <SubtypeId>HardEconomyAuctionBid</SubtypeId>
+      </Id>
+      <DisplayName>Old auction bid (not used)</DisplayName>
+      <Description>Bidding has moved to LCD screens. Set a screen's Content to Apps and pick Vrakro wreck auctions.</Description>
+      <Icon>Textures\GUI\Icons\Items\SpaceCredit.dds</Icon>
+      <Size>
+        <X>0.001</X>
+        <Y>0.001</Y>
+        <Z>0.001</Z>
+      </Size>
+      <Mass>0.00001</Mass>
+      <Volume>0.00001</Volume>
+      <Model>Models\Components\SpaceCredit.mwm</Model>
+      <PhysicalMaterial>Metal</PhysicalMaterial>
+      <MinimalPricePerUnit>100000</MinimalPricePerUnit>
+      <MinimumOfferAmount>1</MinimumOfferAmount>
+      <MaximumOfferAmount>1</MaximumOfferAmount>
+      <CanPlayerOrder>false</CanPlayerOrder>
+    </PhysicalItem>
+  </PhysicalItems>
+</Definitions>
