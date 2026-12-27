@@ -1,20 +1,24 @@
 // Sector Map for a programmable block. Paste this whole file into the block.
+// In space it shows the planets and your places. In the gravity of a planet it shows the ground around the ship.
 //
 // 1. Put [MAP] into the name of an LCD panel or a cockpit. [MAP:1] uses the second screen of a cockpit.
 //    Without such a block the map shows on the programmable block itself.
 // 2. Put the programmable block on the toolbar of the cockpit, "Run", with one of these arguments:
-//    next, prev   the territory
-//    down, up     a place in the territory
-//    here         back to the territory you are in
+//    down, up     the next or the previous place in the list, closest first
+//    here         select nothing
 //    go, stop     start or end the course. "go" needs a Remote Control and thrusters in all directions.
+//    in, out      on a planet: show less or more of the ground
+//    view         on a planet: change between the ground and the space map
 // 3. Paste your GPS points into the Custom Data of this block, one on each line.
+// 4. The map of the ground needs a cockpit or a Remote Control. Put [MAP] into the name of cameras that look down:
+//    they scan the ground around the ship. Without them the map knows only the ground the ship has crossed.
 
 // ------------------------------------------------------------ change these if you like
 const string Tag = "[MAP", Channel = "SectorMap";
-// Territories clockwise from the bottom. The last one is the ring around the centre.
-static readonly string[] names = { "Rust Field", "The Quiet Edge", "Ship Graveyard", "Broken Moon", "Iron Gate", "Ashen Nebula", "Glass Sea", "Ice Belt", "Ashen Wreath" };
-static readonly int[] levels = { 2, 1, 5, 7, 8, 6, 4, 3, 9 };
-const string CenterName = "Light Devourer";
+// Half the width of the ground map in metres. "in" and "out" move through this list.
+static readonly double[] zooms = { 500, 1000, 2500, 5000, 10000 };
+// The course on a planet stays this far above the highest ground the map knows on the way, and ends this far above the place.
+const double Clearance = 300, Hover = 100;
 // ------------------------------------------------------------
 
 const string Help = @"; Sector Map. One entry on each line:
@@ -27,13 +31,15 @@ const string Help = @"; Sector Map. One entry on each line:
 ; quiet            do not send the place of this ship to other maps
 ";
 
-const double CX = 860, CY = 520, RX = 560, RY = 456, Tilt = 95, Inner = 0.355, Core = 0.14, FirstEdge = 77.5, Slice = 45, Smallest = 200000;
-const int Wreath = 8, Planet = 0, Station = 1, Ship = 2, Enemy = 3, Point = 4;
-const double Rad = Math.PI / 180;
+// The map is drawn in a square of 960 x 960.
+const double Mid = 480, Rim = 430, Smallest = 200000;
+const int Planet = 0, Station = 1, Ship = 2, Enemy = 3, Point = 4;
+// The ground is drawn as Cells x Cells squares.
+const int Cells = 25, Most = 6000;
 
 class Place
 {
-    public int Kind, Sector;
+    public int Kind;
     public string Id, Name;
     public Vector3D At;
     public double Radius, Size;
@@ -41,26 +47,24 @@ class Place
     public Vector2D Raw, Spot;
     public int Age;
 }
-class Group { public List<Place> Places = new List<Place>(); public Vector2D Raw, Spot; public int Sector; }
+class Group { public List<Place> Places = new List<Place>(); public Vector2D Raw, Spot; }
 struct Body { public Vector2D At; public double Size; }
-struct Strip { public double Y, Left, Right; }
+// The heights that are known at one zoom, and the order in which they came.
+class Layer { public Dictionary<long, float> Heights = new Dictionary<long, float>(); public Queue<long> Order = new Queue<long>(); }
 
 static readonly Color night = new Color(4, 5, 9), white = new Color(238, 242, 246), soft = new Color(150, 160, 172), faint = new Color(66, 74, 84),
-    amber = new Color(255, 158, 66), red = new Color(255, 78, 54), blue = new Color(130, 205, 255);
-static readonly Color[] nebula =
-{
-    new Color(92, 62, 48), new Color(40, 86, 140), new Color(78, 96, 92), new Color(66, 62, 124), new Color(136, 32, 26),
-    new Color(124, 58, 128), new Color(16, 122, 104), new Color(48, 108, 158)
-};
-static readonly double[] labelAt = { 0.70, 0.68, 0.66, 0.66, 0.62, 0.70, 0.68, 0.68, 0.25 }, labelTurn = { 100, 145, 190, 235, 279, 318, 8, 55, 90 };
+    amber = new Color(255, 158, 66), red = new Color(255, 78, 54), blue = new Color(130, 205, 255), unseen = new Color(16, 19, 25), grid = new Color(30, 34, 40);
+// The colours of the ground from the lowest to the highest.
+static readonly Color[] slopes = { new Color(44, 72, 54), new Color(92, 116, 66), new Color(164, 146, 92), new Color(136, 100, 76), new Color(226, 228, 232) };
 
 readonly List<Place> known = new List<Place>(), learned = new List<Place>(), written = new List<Place>(), planets = new List<Place>(), marks = new List<Place>();
 readonly Dictionary<long, Place> heard = new Dictionary<long, Place>();
 readonly List<Group> groups = new List<Group>();
 readonly List<Body> bodies = new List<Body>();
 readonly List<Place> list = new List<Place>();
-readonly List<Strip> strips = new List<Strip>();
 readonly List<IMyTextSurface> screens = new List<IMyTextSurface>();
+readonly List<IMyShipController> seats = new List<IMyShipController>();
+readonly List<IMyCameraBlock> cameras = new List<IMyCameraBlock>();
 readonly List<IMyTerminalBlock> blocks = new List<IMyTerminalBlock>();
 readonly HashSet<string> ids = new HashSet<string>();
 readonly StringBuilder text = new StringBuilder();
@@ -70,12 +74,23 @@ IMyShipController seat;
 Vector3D center, me;
 Vector2D mySpot;
 double reach = Smallest;
-int sector, mySector, tick, spoken, drawn, stripsOf = -1;
+int tick, spoken, drawn;
 bool quiet, system = true, flip;
 string chosen, data, problem = "", message = "";
 // The course: the place it leads to and the point where the ship stops.
 string goalId, goalName;
 Vector3D goal;
+
+// The planet under the ship: its centre, its radius at sea level, the ship above the sea and above the ground.
+bool landed, spaceView;
+string world = "";
+Vector3D core, up, north, east;
+double round, sea, above;
+int zoom = 1, aim, seen;
+double lowest, highest;
+readonly Layer[] layers = new Layer[zooms.Length];
+readonly double[,] ground = new double[Cells, Cells], raw = new double[Cells, Cells];
+readonly Color[,] shade = new Color[Cells, Cells];
 
 // The frame that is being drawn: its corner, the size of a map pixel and of the letters.
 List<MySprite> frame = new List<MySprite>();
@@ -94,12 +109,12 @@ public Program()
     Known("Titan", 9.5, 36384.5, 226384.5, 5796384.5, 182, 156, 100);
     Known("Triton", 40.1, -284463.5, -2434463.5, 365536.5, 120, 200, 194);
     Known("Pertam", 30, -3967231.5, -32231.5, -767231.5, 188, 134, 84);
+    for (int i = 0; i < layers.Length; i++) layers[i] = new Layer();
     Load();
     radio = IGC.RegisterBroadcastListener(Channel);
     if (Me.CustomData.Trim() == "") Me.CustomData = Help;
     Find();
     Update();
-    if (chosen == null && goalId == null) sector = mySector;
     Pick(0);
     Runtime.UpdateFrequency = UpdateFrequency.Update100;
     Draw();
@@ -107,7 +122,7 @@ public Program()
 
 public void Save()
 {
-    text.Clear().Append("sector|").Append(sector).Append('\n');
+    text.Clear().Append("zoom|").Append(zoom).Append('\n');
     foreach (var p in learned) Line("planet", p.Name, (long)p.Radius + "", p.At);
     if (goalId != null) Line("goal", goalName, goalId, goal);
     Storage = text.ToString();
@@ -127,7 +142,7 @@ void Load()
         var w = line.Split('|');
         long x, y, z, r;
         int s;
-        if (w[0] == "sector" && w.Length > 1 && int.TryParse(w[1], out s)) sector = Math.Max(0, Math.Min(8, s));
+        if (w[0] == "zoom" && w.Length > 1 && int.TryParse(w[1], out s)) zoom = Math.Max(0, Math.Min(zooms.Length - 1, s));
         if (w.Length < 6 || !long.TryParse(w[3], out x) || !long.TryParse(w[4], out y) || !long.TryParse(w[5], out z)) continue;
         if (w[0] == "planet" && long.TryParse(w[2], out r)) learned.Add(World(w[1], r, new Vector3D(x, y, z), soft));
         if (w[0] == "goal") { goalName = w[1]; goalId = w[2]; goal = new Vector3D(x, y, z); }
@@ -156,14 +171,19 @@ public void Main(string argument, UpdateType source)
     if (tick % 6 == 0 && !command) Find();
     if (!command) Radio();
     Update();
+    if (!command && landed) Scan();
     switch (argument)
     {
         case "": break;
-        case "next": Turn(1); break;
-        case "prev": Turn(8); break;
-        case "down": Pick(1); break;
-        case "up": Pick(-1); break;
-        case "here": sector = mySector; chosen = null; break;
+        case "next": case "down": Pick(1); break;
+        case "prev": case "up": Pick(-1); break;
+        case "here": chosen = null; break;
+        case "in": Zoom(-1); break;
+        case "out": Zoom(1); break;
+        case "view":
+            if (landed) { spaceView = !spaceView; chosen = null; Arrange(); }
+            else message = "You are in space";
+            break;
         case "go": Go(); break;
         case "stop": Stop(); break;
         default: message = "Unknown: " + argument; break;
@@ -175,14 +195,21 @@ public void Main(string argument, UpdateType source)
     Report();
 }
 
-void Turn(int by) { sector = (sector + by) % 9; chosen = null; }
+bool Low() { return landed && !spaceView; }
 
-// Moves through the list of the territory. Above the first place is the territory itself.
+void Zoom(int by)
+{
+    if (!Low()) { message = "Only for the ground"; return; }
+    zoom = Math.Max(0, Math.Min(zooms.Length - 1, zoom + by));
+    Arrange();
+}
+
+// Moves through the list of places. Above the first one nothing is selected.
 void Pick(int by)
 {
     list.Clear();
-    foreach (var p in planets) if (p.Sector == sector) list.Add(p);
-    foreach (var g in groups) if (g.Sector == sector) list.AddRange(g.Places);
+    if (!Low()) list.AddRange(planets);
+    list.AddRange(marks);
     list.Sort((a, b) => Vector3D.DistanceSquared(a.At, me).CompareTo(Vector3D.DistanceSquared(b.At, me)));
     int at = list.FindIndex(p => p.Id == chosen);
     int next = Math.Max(-1, Math.Min(list.Count - 1, at + by));
@@ -196,11 +223,13 @@ Place Chosen() { return list.Find(p => p.Id == chosen); }
 void Go()
 {
     var p = Chosen();
-    var target = p == null ? Middle(sector) : p.At;
+    if (p == null) { message = "Select a place first"; return; }
+    if (landed && p.Kind != Planet && Local(p.At)) { GoLow(p); return; }
+    var target = p.At;
     double away = Vector3D.Distance(target, me), stop = 0;
     // Stay in space above a planet and do not fly into a station.
-    if (p != null && p.Kind == Planet) stop = p.Radius * 2;
-    else if (p != null && p.Kind != Point) stop = 500;
+    if (p.Kind == Planet) stop = p.Radius * 2;
+    else if (p.Kind != Point) stop = 500;
     if (away < stop + 50) { message = "You are already there"; return; }
     target += (me - target) / away * stop;
     foreach (var w in planets)
@@ -209,17 +238,64 @@ void Go()
         message = w.Name + " is in the way";
         return;
     }
+    if (!Aim(p, target)) return;
+    pilot.AddWaypoint(goal, goalName);
+    Fly();
+    message = "Course set";
+}
+
+// Remembers the course. False if there is nothing that could fly it.
+bool Aim(Place p, Vector3D target)
+{
     goal = target;
-    goalId = p == null ? "sector " + sector : p.Id;
-    goalName = p == null ? names[sector] : p.Name;
-    if (pilot == null || pilot.Closed) { message = "Course set. No Remote Control to fly it"; return; }
+    goalId = p.Id;
+    goalName = p.Name;
+    if (pilot == null || pilot.Closed) { message = "Course set. No Remote Control to fly it"; return false; }
     pilot.SetAutoPilotEnabled(false);
     pilot.ClearWaypoints();
-    pilot.AddWaypoint(goal, goalName);
+    return true;
+}
+
+void Fly()
+{
     pilot.FlightMode = FlightMode.OneWay;
     pilot.SetCollisionAvoidance(true);
     pilot.SetAutoPilotEnabled(true);
-    message = "Course set";
+}
+
+// On a planet the ship climbs, follows the curve of the planet and comes down above the place.
+void GoLow(Place p)
+{
+    var there = Vector3D.Normalize(p.At - core);
+    double turn = Math.Acos(Math.Max(-1, Math.Min(1, Vector3D.Dot(up, there)))), length = turn * round;
+    var side = there - up * Math.Cos(turn);
+    side = side.LengthSquared() < 1e-12 ? Vector3D.CalculatePerpendicularVector(up) : Vector3D.Normalize(side);
+    double end = Vector3D.Distance(p.At, core) - round, peak = Math.Max(sea - above, end), height;
+    if (Height(there, 0, layers.Length, out height)) end = Math.Max(end, height);
+    end += Hover;
+    var target = core + there * (round + end);
+    if (Vector3D.Distance(target, me) < 150) { message = "You are already there"; return; }
+    int gaps = 0;
+    for (int i = 0; i <= 60; i++)
+    {
+        double part = turn * i / 60;
+        if (Height(up * Math.Cos(part) + side * Math.Sin(part), 0, layers.Length, out height)) peak = Math.Max(peak, height);
+        else gaps++;
+    }
+    double cruise = round + Math.Max(peak + Clearance, sea);
+    if (!Aim(p, target)) return;
+    if (length > 200)
+    {
+        int legs = Math.Max(1, Math.Min(30, (int)Math.Ceiling(length / 2000)));
+        for (int i = 0; i <= legs; i++)
+        {
+            double part = turn * i / legs;
+            pilot.AddWaypoint(core + (up * Math.Cos(part) + side * Math.Sin(part)) * cruise, goalName + " " + (i + 1));
+        }
+    }
+    pilot.AddWaypoint(goal, goalName);
+    Fly();
+    message = gaps > 6 ? "Course set. Unknown ground ahead!" : "Course set";
 }
 
 void Stop()
@@ -275,12 +351,16 @@ void Find()
     }
     pilot = null;
     seat = null;
-    GridTerminalSystem.GetBlocksOfType<IMyShipController>(blocks, b => b.IsSameConstructAs(Me));
-    foreach (var b in blocks)
+    GridTerminalSystem.GetBlocksOfType(seats, b => b.IsSameConstructAs(Me));
+    foreach (var c in seats)
     {
-        if (pilot == null) pilot = b as IMyRemoteControl;
-        if (seat == null) seat = b as IMyShipController;
+        if (pilot == null) pilot = c as IMyRemoteControl;
+        // The arrow of the ship follows the seat that somebody flies from, or else a cockpit.
+        if (seat == null || c.IsUnderControl && !seat.IsUnderControl || c is IMyCockpit && !(seat is IMyCockpit) && !seat.IsUnderControl) seat = c;
     }
+    cameras.Clear();
+    GridTerminalSystem.GetBlocksOfType(cameras, b => b.IsSameConstructAs(Me) && b.CustomName.Contains(Tag));
+    foreach (var c in cameras) c.EnableRaycast = true;
 }
 
 // Every map tells the others where it is. The antennas carry it.
@@ -316,6 +396,7 @@ void Update()
     if (system) planets.AddRange(known);
     foreach (var p in written) if (p.Kind == Planet) planets.Add(p);
     Learn();
+    Feel();
     Arrange();
 }
 
@@ -383,8 +464,177 @@ static bool Number(string word, out double value)
         && Math.Abs(value) < 1e12;
 }
 
+// ------------------------------------------------------------ the ground
+// A script cannot read the ground of a planet. It measures it: straight below the ship, and with the rays of the cameras.
+
+// Natural gravity tells a planet from space.
+void Feel()
+{
+    Vector3D at;
+    double height = 0;
+    bool was = landed;
+    landed = seat != null && !seat.Closed && seat.TryGetPlanetPosition(out at) && seat.TryGetPlanetElevation(MyPlanetElevation.Sealevel, out height);
+    if (landed != was) { spaceView = false; chosen = null; }
+    if (!landed) return;
+    seat.TryGetPlanetPosition(out at);
+    if (Vector3D.DistanceSquared(at, core) > 1e6) foreach (var l in layers) { l.Heights.Clear(); l.Order.Clear(); }
+    core = at;
+    sea = height;
+    up = Vector3D.Normalize(me - core);
+    round = Math.Max(1000, Vector3D.Distance(me, core) - sea);
+    // North is the direction of -Y in the world.
+    north = -Vector3D.UnitY - up * -up.Y;
+    north = north.LengthSquared() < 1e-6 ? Vector3D.CalculatePerpendicularVector(up) : Vector3D.Normalize(north);
+    east = Vector3D.Cross(north, up);
+    world = "Planet";
+    double best = double.MaxValue;
+    foreach (var p in planets)
+    {
+        double d = Vector3D.DistanceSquared(p.At, core);
+        if (d < best) { best = d; world = p.Name; }
+    }
+    if (!seat.TryGetPlanetElevation(MyPlanetElevation.Surface, out height)) { above = Math.Max(0, sea); return; }
+    above = height;
+    Note(seat.CenterOfMass, above);
+}
+
+bool Local(Vector3D at) { return Vector3D.Distance(at, core) < round * 1.5; }
+
+// Remembers the ground that lies this far below a point.
+void Note(Vector3D at, double below)
+{
+    var way = at - core;
+    double far = way.Length();
+    var height = (float)(far - below - round);
+    way /= far;
+    for (int i = 0; i < layers.Length; i++)
+    {
+        var l = layers[i];
+        long key = Key(way, i);
+        float old;
+        // The highest point of a square counts, so that no peak gets lost.
+        if (l.Heights.TryGetValue(key, out old)) { if (height > old) l.Heights[key] = height; continue; }
+        if (l.Order.Count >= Most) l.Heights.Remove(l.Order.Dequeue());
+        l.Heights[key] = height;
+        l.Order.Enqueue(key);
+    }
+}
+
+// The number of the square in which a direction from the centre of the planet lies. The planet is a cube with six faces here.
+long Key(Vector3D way, int layer)
+{
+    double x = Math.Abs(way.X), y = Math.Abs(way.Y), z = Math.Abs(way.Z), a, b, top;
+    long face;
+    if (x >= y && x >= z) { face = way.X > 0 ? 0 : 1; top = x; a = way.Y; b = way.Z; }
+    else if (y >= z) { face = way.Y > 0 ? 2 : 3; top = y; a = way.X; b = way.Z; }
+    else { face = way.Z > 0 ? 4 : 5; top = z; a = way.X; b = way.Y; }
+    double size = round / (zooms[layer] * 2 / Cells);
+    return (face << 48) + ((long)Math.Floor(Math.Atan2(a, top) * size) + 1000000 << 24) + (long)Math.Floor(Math.Atan2(b, top) * size) + 1000000;
+}
+
+// The height above the sea, from the finest of these layers that knows it.
+bool Height(Vector3D way, int layer, int last, out double height)
+{
+    float found;
+    for (; layer <= last && layer < layers.Length; layer++)
+        if (layers[layer].Heights.TryGetValue(Key(way, layer), out found)) { height = found; return true; }
+    height = 0;
+    return false;
+}
+
+// The direction from the centre of the planet to a point of the map, in metres to the east and to the north.
+Vector3D Way(double x, double y)
+{
+    double far = Math.Sqrt(x * x + y * y);
+    if (far < 1e-3) return up;
+    double turn = far / round;
+    return up * Math.Cos(turn) + (east * x + north * y) * (Math.Sin(turn) / far);
+}
+
+// A ray costs its length, and a camera earns 2 km of it in a second. The rays go to squares that are still empty.
+void Scan()
+{
+    double half = zooms[zoom], floor = sea - above;
+    int rays = 0;
+    foreach (var c in cameras)
+    {
+        if (c.Closed || !c.IsWorking) continue;
+        var from = c.GetPosition();
+        for (int i = 0; i < 25 && rays < 12; i++)
+        {
+            // Spreads the points evenly over the map.
+            aim = (aim + 1) % 1000000;
+            var way = Way((aim * 0.7548776662 % 1 * 2 - 1) * half, (aim * 0.5698402910 % 1 * 2 - 1) * half);
+            if (layers[zoom].Heights.ContainsKey(Key(way, zoom))) continue;
+            // A bit further than the ground should be, because it may lie lower.
+            var to = from + (core + way * (round + floor) - from) * 1.2;
+            if (!c.CanScan(to)) continue;
+            rays++;
+            var hit = c.Raycast(to);
+            if (hit.Type == MyDetectedEntityType.Planet && hit.HitPosition.HasValue && Local(hit.HitPosition.Value)) Note(hit.HitPosition.Value, 0);
+        }
+    }
+}
+
+// Prepares the squares for drawing.
+void Survey()
+{
+    double half = zooms[zoom], step = half * 2 / Cells, height;
+    lowest = double.MaxValue;
+    highest = double.MinValue;
+    seen = 0;
+    for (int y = 0; y < Cells; y++)
+        for (int x = 0; x < Cells; x++)
+        {
+            // The next rougher zoom helps out where this one knows nothing. That does not count as scanned.
+            var way = Way((x + 0.5) * step - half, half - (y + 0.5) * step);
+            bool found = Height(way, zoom, zoom, out height);
+            raw[x, y] = found ? height : double.NaN;
+            if (found) seen++;
+            else found = Height(way, zoom + 1, zoom + 1, out height);
+            ground[x, y] = found ? height : double.NaN;
+            if (!found) continue;
+            lowest = Math.Min(lowest, height);
+            highest = Math.Max(highest, height);
+        }
+    // Close small gaps with the middle of the squares around them.
+    for (int y = 0; y < Cells; y++)
+        for (int x = 0; x < Cells; x++)
+        {
+            if (!double.IsNaN(raw[x, y])) continue;
+            double sum = 0;
+            int count = 0;
+            for (int i = 0; i < 9; i++)
+            {
+                double v = At(raw, x + i % 3 - 1, y + i / 3 - 1, double.NaN);
+                if (!double.IsNaN(v)) { sum += v; count++; }
+            }
+            if (count >= 3) ground[x, y] = sum / count;
+        }
+    double range = Math.Max(60, highest - lowest);
+    for (int y = 0; y < Cells; y++)
+        for (int x = 0; x < Cells; x++)
+        {
+            double h = ground[x, y];
+            if (double.IsNaN(h)) { shade[x, y] = unseen; continue; }
+            // The light comes from the north-west, the upper left.
+            double rise = At(ground, x + 1, y, h) - At(ground, x - 1, y, h) + At(ground, x, y + 1, h) - At(ground, x, y - 1, h);
+            double light = Math.Max(0.45, Math.Min(1.3, 0.85 + rise / step * 0.5)), place = (h - lowest) / range * (slopes.Length - 1);
+            int low = Math.Max(0, Math.Min(slopes.Length - 2, (int)place));
+            shade[x, y] = Dim(Color.Lerp(slopes[low], slopes[low + 1], (float)Math.Max(0, Math.Min(1, place - low))), light);
+        }
+}
+
+static double At(double[,] from, int x, int y, double other)
+{
+    if (x < 0 || y < 0 || x >= Cells || y >= Cells) return other;
+    double v = from[x, y];
+    return double.IsNaN(v) ? other : v;
+}
+
 // ------------------------------------------------------------ the shape of the map
-// The map looks at the X-Z plane of the world from above. Distances shrink towards the rim.
+// In space the map looks at the X-Z plane of the world from above, and distances shrink towards the rim.
+// On a planet it looks down at the ground, with north at the top.
 
 static double Flat(Vector3D v) { return Math.Sqrt(v.X * v.X + v.Z * v.Z); }
 
@@ -396,85 +646,67 @@ void Fit()
     foreach (var p in planets) far = Math.Max(far, Flat(p.At - center));
     if (far < Smallest / 4)
     {
-        // A single planet would hide in the centre. Put it into The Quiet Edge instead.
-        double turn = (FirstEdge + 1.5 * Slice) * Rad;
-        center -= new Vector3D(Math.Cos(turn), 0, Math.Sin(turn)) * (Smallest * 0.4);
+        // A single planet gets the centre and room around it.
         far = Smallest * 0.75;
     }
     reach = far * 1.3;
 }
 
-Vector2D Map(Vector3D world)
+Vector2D Map(Vector3D place)
 {
-    var v = world - center;
-    return Spot(Math.Min(0.94, Math.Sqrt(Flat(v) / reach)), Math.Atan2(v.Z, v.X));
-}
-
-Vector3D Middle(int s)
-{
-    if (s == Wreath) return center;
-    double turn = (FirstEdge + (s + 0.5) * Slice) * Rad;
-    return center + new Vector3D(Math.Cos(turn), 0, Math.Sin(turn)) * (0.52 * 0.52 * reach);
+    if (Low())
+    {
+        var way = Vector3D.Normalize(place - core);
+        double x = Vector3D.Dot(way, east), y = Vector3D.Dot(way, north), flat = Math.Sqrt(x * x + y * y);
+        if (flat < 1e-9) return new Vector2D(Mid, Mid);
+        double far = Math.Atan2(flat, Vector3D.Dot(way, up)) * round / zooms[zoom] * Rim / flat;
+        return new Vector2D(Mid + x * far, Mid - y * far);
+    }
+    var v = place - center;
+    return Spot(Math.Min(0.96, Math.Sqrt(Flat(v) / reach)), Math.Atan2(v.Z, v.X));
 }
 
 static Vector2D Spot(double at, double turn)
 {
-    return new Vector2D(CX + RX * at * Math.Cos(turn), CY - Tilt * (1 - at) + RY * at * Math.Sin(turn));
+    return new Vector2D(Mid + Rim * at * Math.Cos(turn), Mid + Rim * at * Math.Sin(turn));
 }
 
-// The share of the way to the rim and the territory, or -1 outside the rim.
-static int Sector(double px, double py, out double share)
-{
-    const double k = Tilt / RY;
-    double x = (px - CX) / RX, y = (py - CY) / RY + k;
-    share = (Math.Sqrt(k * k * y * y + (1 - k * k) * (x * x + y * y)) - k * y) / (1 - k * k);
-    if (share > 1) return -1;
-    if (share < Inner) return Wreath;
-    double turn = Math.Atan2(y - k * share, x) / Rad - FirstEdge;
-    return Math.Min(7, (int)((turn - 360 * Math.Floor(turn / 360)) / Slice));
-}
-
-static int Sector(Vector2D p) { double share; return Math.Max(0, Sector(p.X, p.Y, out share)); }
+static bool Inside(Vector2D p) { return Math.Abs(p.X - Mid) <= Rim && Math.Abs(p.Y - Mid) <= Rim; }
 
 void Arrange()
 {
+    bool low = Low();
     Fit();
     bodies.Clear();
-    groups.Clear();
-    for (int i = 0; i < 9; i++) bodies.Add(new Body { At = Spot(labelAt[i], labelTurn[i] * Rad), Size = 54 });
-    bodies.Add(new Body { At = Spot(0, 0), Size = 70 });
-    foreach (var p in planets)
-    {
-        var raw = Map(p.At);
-        p.Sector = Sector(raw);
-        p.Spot = Seat(raw, p.Size / 2 + 6, p.Sector);
-    }
+    // The distances on the circles keep their place.
+    if (!low) for (int i = 1; i <= 4; i++) bodies.Add(new Body { At = Spot(i / 4.0, 2.6), Size = 24 });
+    if (!low) foreach (var p in planets) p.Spot = Seat(Map(p.At), p.Size / 2 + 6);
     marks.Clear();
-    foreach (var p in written) if (p.Kind != Planet) marks.Add(p);
-    foreach (var h in heard) marks.Add(h.Value);
-    foreach (var m in marks) { m.Raw = Map(m.At); m.Sector = Sector(m.Raw); }
+    foreach (var p in written) if (p.Kind != Planet && (!low || Local(p.At))) marks.Add(p);
+    foreach (var h in heard) if (!low || Local(h.Value.At)) marks.Add(h.Value);
+    foreach (var m in marks) m.Raw = Map(m.At);
     double near = 34;
     while (!Gather(near)) near *= 1.8;
-    foreach (var g in groups) g.Spot = Seat(g.Raw, 40, g.Sector);
-    var here = Map(me);
-    mySector = Sector(here);
-    mySpot = Seat(here, 18, mySector);
+    // On the ground the foot of a mark stands exactly on its place.
+    foreach (var g in groups) g.Spot = low ? g.Raw - new Vector2D(0, 22) : Seat(g.Raw, 40);
+    mySpot = low ? new Vector2D(Mid, Mid) : Seat(Map(me), 18);
 }
 
-// Places of one kind that are too close to tell apart share a mark. Four kinds in nine territories always fit.
+// Places of one kind that are too close to tell apart share a mark.
 bool Gather(double near)
 {
     groups.Clear();
     near *= near;
     foreach (var p in marks)
     {
+        if (Low() && !Inside(p.Raw)) continue;
         Group home = null;
         foreach (var g in groups)
-            if (g.Sector == p.Sector && g.Places[0].Kind == p.Kind && Vector2D.DistanceSquared(g.Raw, p.Raw) < near) { home = g; break; }
+            if (g.Places[0].Kind == p.Kind && Vector2D.DistanceSquared(g.Raw, p.Raw) < near) { home = g; break; }
         if (home == null)
         {
             if (groups.Count == 36) return false;
-            home = new Group { Raw = p.Raw, Sector = p.Sector };
+            home = new Group { Raw = p.Raw };
             groups.Add(home);
         }
         home.Places.Add(p);
@@ -482,17 +714,17 @@ bool Gather(double near)
     return true;
 }
 
-// Puts a mark on the nearest free spot of the territory where it really is.
-Vector2D Seat(Vector2D raw, double size, int home)
+// Puts a mark on the free spot closest to where it really is.
+Vector2D Seat(Vector2D raw, double size)
 {
     var best = raw;
-    double most = double.MinValue, share;
+    double most = double.MinValue;
     for (int ring = 0; ring < 18 && most < 0; ring++)
         for (int i = 0; i < 12 && most < 0; i++)
         {
             double turn = (i + 0.5 * (ring % 2)) * Math.PI / 6;
             var spot = raw + new Vector2D(Math.Cos(turn), Math.Sin(turn)) * (ring * 22);
-            if (ring > 0 && (Sector(spot.X, spot.Y, out share) != home || share > 0.95)) continue;
+            if (ring > 0 && Vector2D.Distance(spot, new Vector2D(Mid, Mid)) > Rim * 0.96) continue;
             double free = double.MaxValue;
             foreach (var b in bodies)
             {
@@ -506,49 +738,11 @@ Vector2D Seat(Vector2D raw, double size, int home)
     return best;
 }
 
-// The selected territory as thin strips, because the screens have no shape like it.
-void Cut()
-{
-    if (stripsOf == sector) return;
-    stripsOf = sector;
-    strips.Clear();
-    double left = double.MaxValue, right = double.MinValue, top = double.MaxValue, low = double.MinValue;
-    for (int i = 0; i <= 24; i++)
-    {
-        double turn = sector == Wreath ? i * 15 : FirstEdge + (sector + i / 24.0) * Slice;
-        for (int j = 0; j < 2; j++)
-        {
-            var p = Spot(j == 0 ? Inner : 1, turn * Rad);
-            if (sector == Wreath && j == 1) continue;
-            left = Math.Min(left, p.X); right = Math.Max(right, p.X); top = Math.Min(top, p.Y); low = Math.Max(low, p.Y);
-        }
-    }
-    for (double y = top + 4; y < low; y += 8)
-    {
-        double from = 0;
-        bool before = false;
-        for (double x = left - 1; x < right + 26; x += 25)
-        {
-            double share;
-            bool inside = Sector(x, y, out share) == sector;
-            if (inside == before) continue;
-            double a = x - 25, b = x;
-            for (int i = 0; i < 4; i++)
-            {
-                double m = (a + b) / 2;
-                if (Sector(m, y, out share) == sector == before) a = m; else b = m;
-            }
-            if (inside) from = b; else strips.Add(new Strip { Y = y, Left = from, Right = a });
-            before = inside;
-        }
-    }
-}
-
 // ------------------------------------------------------------ drawing
 
 void Draw()
 {
-    Cut();
+    if (Low()) Survey();
     // The game sends only the sprites that differ from the last picture, by their position in the list. A player who
     // comes later would miss the rest, so once a minute an empty sprite moves all of them by one.
     if (tick % 36 == 0) flip = !flip;
@@ -570,10 +764,10 @@ void Screens()
         if (flip) frame.Add(new MySprite());
         bool wide = size.X > size.Y * 1.35f;
         float mapX = wide ? size.X * 0.69f : size.X, mapY = wide ? size.Y : size.Y * 0.79f;
-        unit = Math.Min(mapX / 1180, mapY / 960);
+        unit = Math.Min(mapX, mapY) / 960;
         letter = Math.Max(9, Math.Min(mapX, mapY) * 0.031);
-        corner += new Vector2((float)(mapX / 2 - CX * unit), (float)(mapY / 2 - CY * unit));
-        DrawMap();
+        corner += new Vector2((float)(mapX / 2 - Mid * unit), (float)(mapY / 2 - Mid * unit));
+        if (Low()) DrawGround(); else DrawMap();
         corner = (s.TextureSize - size) / 2;
         unit = 1;
         if (wide) Panel(mapX, 0, size.X - mapX, size.Y, true);
@@ -607,68 +801,19 @@ void Stroke(Vector2D a, Vector2D b, double width, Color color)
     Picture("SquareSimple", (a.X + b.X) / 2, (a.Y + b.Y) / 2, way.Length(), width, color, Math.Atan2(way.Y, way.X));
 }
 
-// A filled ring. The next smaller one covers its inside, so two circles draw a thin line.
-void Ring(double at, double width, Color line, Color fill)
-{
-    double y = CY - Tilt * (1 - at), w = RX * at * 2, h = RY * at * 2;
-    Picture("Circle", CX, y, w + width, h + width, line);
-    Picture("Circle", CX, y, w - width, h - width, fill);
-}
-
-void Edge(double at, double from, double to, Color color, double width)
-{
-    int count = Math.Max(6, (int)((to - from) / 4));
-    var last = Spot(at, from * Rad);
-    for (int i = 1; i <= count; i++)
-    {
-        var next = Spot(at, (from + (to - from) * i / count) * Rad);
-        Stroke(last, next, width, color);
-        last = next;
-    }
-}
-
 void DrawMap()
 {
     double hair = 1.2 / unit;
-    var rim = new Color(140, 148, 156);
-    for (int i = 0; i < 64; i++)
-        Stroke(Spot(1, (FirstEdge + i * 5.625) * Rad), Spot(i % 4 == 0 ? 1.03 : 1.015, (FirstEdge + i * 5.625) * Rad), hair, soft);
-    Ring(1, hair, rim, night);
-    // The orbits, from the largest to the smallest.
-    var orbits = new List<double>();
-    foreach (var p in planets) { double share; Sector(p.Spot.X, p.Spot.Y, out share); if (orbits.Count < 20) orbits.Add(share); }
-    orbits.Sort();
-    for (int i = orbits.Count - 1; i >= 0; i--) if (orbits[i] > Inner) Ring(orbits[i], hair, new Color(40, 45, 52), night);
-    // Colour times strength suits both ways in which the game may blend it.
-    for (int i = 0; i < 8; i++)
+    // Circles around the middle of all planets, with their real distance.
+    for (int i = 4; i > 0; i--)
     {
-        var at = Spot(0.72, (FirstEdge + (i + 0.5) * Slice) * Rad);
-        for (int j = 0; j < 7; j++) Picture("Circle", at.X, at.Y, 370 - j * 48, 300 - j * 40, nebula[i] * 0.085f);
+        double wide = Rim * i / 2.0;
+        Picture("Circle", Mid, Mid, wide + hair, wide + hair, i == 4 ? soft : faint);
+        Picture("Circle", Mid, Mid, wide - hair, wide - hair, night);
     }
-    for (int i = 0; i < 8; i++)
-    {
-        double turn = (FirstEdge + i * Slice) * Rad;
-        Stroke(Spot(Inner, turn), Spot(1, turn), hair, new Color(48, 54, 62));
-    }
-    // The burning ring around the centre.
-    Ring(Inner, hair, new Color(92, 60, 50), new Color(38, 13, 9));
-    for (int j = 0; j < 7; j++)
-    {
-        double at = Inner - 0.02 - j * 0.022;
-        Picture("Circle", CX, CY - Tilt * (1 - at), RX * at * 2, RY * at * 2, new Color(46 + j * 10, 16 + j * 3, 9 + j));
-    }
-    Ring(Core, hair, new Color(150, 60, 40), new Color(66, 14, 10));
-
-    foreach (var s in strips) Picture("SquareSimple", (s.Left + s.Right) / 2, s.Y, s.Right - s.Left, 8, white * 0.13f);
-    if (sector == Wreath) Edge(Inner, 0, 360, white, hair * 1.6);
-    else
-    {
-        double a = FirstEdge + sector * Slice, b = a + Slice;
-        Edge(1, a, b, white, hair * 1.6);
-        Edge(Inner, a, b, white, hair * 1.6);
-        Stroke(Spot(Inner, a * Rad), Spot(1, a * Rad), hair * 1.6, white);
-        Stroke(Spot(Inner, b * Rad), Spot(1, b * Rad), hair * 1.6, white);
-    }
+    Stroke(Spot(1, 0), Spot(1, Math.PI), hair, grid);
+    Stroke(Spot(1, Math.PI / 2), Spot(1, -Math.PI / 2), hair, grid);
+    for (int i = 1; i <= 4; i++) { var at = Spot(i / 4.0, 2.6); Words(Units(reach * i * i / 16), at.X, at.Y - letter / unit * 0.4, 0.75, soft); }
 
     foreach (var p in planets)
     {
@@ -681,34 +826,49 @@ void DrawMap()
         Picture("Circle", x - d * 0.15, y - d * 0.15, d * 0.44, d * 0.44, p.Tint);
         Words(p.Name, x, y + d / 2 + 1, 0.82, p.Id == chosen ? white : soft);
     }
-    for (int i = 0; i < 9; i++)
-    {
-        var at = Spot(labelAt[i], labelTurn[i] * Rad);
-        Words(names[i], at.X, at.Y - letter / unit, 1.08, white);
-        Words("level " + levels[i], at.X, at.Y + 0.05 * letter / unit, 0.85, soft);
-    }
-    Emblem();
     foreach (var g in groups) Mark(g);
     Picture("CircleHollow", mySpot.X, mySpot.Y, 34, 34, white);
     Picture("Circle", mySpot.X, mySpot.Y, 12, 12, white);
     if (goalId != null) Target();
 }
 
-static Color Dim(Color c, double by) { return new Color((int)(c.R * by), (int)(c.G * by), (int)(c.B * by)); }
-
-void Emblem()
+void DrawGround()
 {
-    var at = Spot(0, 0);
-    Picture("Circle", at.X, at.Y + 4, 46, 46, new Color(24, 8, 8));
-    Picture("CircleHollow", at.X, at.Y + 4, 48, 48, red);
-    double y = at.Y - 40;
-    Picture("Triangle", at.X - 17, y - 14, 18, 36, red, -0.38);
-    Picture("Triangle", at.X + 17, y - 14, 18, 36, red, 0.38);
-    Picture("Triangle", at.X, y + 10, 50, 46, red, Math.PI);
-    Picture("Triangle", at.X - 9, y + 1, 7, 13, night, 1.95);
-    Picture("Triangle", at.X + 9, y + 1, 7, 13, night, -1.95);
-    Words(CenterName, at.X, at.Y + 30, 1, white);
+    double size = Rim * 2 / Cells, hair = 1.2 / unit, half = zooms[zoom];
+    for (int y = 0; y < Cells; y++)
+        for (int x = 0; x < Cells; x++)
+            Picture("SquareSimple", Mid - Rim + (x + 0.5) * size, Mid - Rim + (y + 0.5) * size, size + hair, size + hair, shade[x, y]);
+    // Two frames show the scale.
+    for (int i = 1; i <= 2; i++)
+    {
+        double r = Rim * i / 2;
+        var a = new Vector2D(Mid - r, Mid - r); var b = new Vector2D(Mid + r, Mid - r); var c = new Vector2D(Mid + r, Mid + r); var d = new Vector2D(Mid - r, Mid + r);
+        var line = i == 2 ? soft : faint;
+        Stroke(a, b, hair, line); Stroke(b, c, hair, line); Stroke(c, d, hair, line); Stroke(d, a, hair, line);
+        Words(Units(half * i / 2), Mid + r - 6, Mid - 2 - letter / unit * 0.5, 0.8, white, TextAlignment.RIGHT);
+    }
+    Words("N", Mid, Mid - Rim + 4, 1.2, white);
+    if (goalId != null && Local(goal)) Stroke(mySpot, Edge(Map(goal)), hair * 2, amber);
+    foreach (var g in groups) Mark(g);
+    // A selected place outside the map shows as a ring on its edge.
+    var p = Chosen();
+    if (p != null && !Inside(p.Raw)) { var at = Edge(p.Raw); Picture("CircleHollow", at.X, at.Y, 40, 40, white); Icon(p.Kind, at.X, at.Y, 22, p.Tint); }
+    if (goalId != null && Local(goal)) Target();
+    if (seat == null) return;
+    var nose = seat.WorldMatrix.Forward;
+    double turn = Math.Atan2(Vector3D.Dot(nose, east), Vector3D.Dot(nose, north));
+    Picture("Triangle", Mid, Mid, 34, 46, night, turn);
+    Picture("Triangle", Mid, Mid, 24, 34, white, turn);
 }
+
+// The point on the straight way from the ship where the map ends, or the point itself.
+static Vector2D Edge(Vector2D p)
+{
+    double x = p.X - Mid, y = p.Y - Mid, over = Math.Max(1, Math.Max(Math.Abs(x), Math.Abs(y)) / Rim);
+    return new Vector2D(Mid + x / over, Mid + y / over);
+}
+
+static Color Dim(Color c, double by) { return new Color(Math.Min(255, (int)(c.R * by)), Math.Min(255, (int)(c.G * by)), Math.Min(255, (int)(c.B * by))); }
 
 void Icon(int kind, double x, double y, double s, Color color)
 {
@@ -751,17 +911,12 @@ void Mark(Group g)
 
 void Target()
 {
-    var at = Map(goal);
-    foreach (var p in planets) if (p.Id == goalId) at = p.Spot;
+    var at = Low() ? Edge(Map(goal)) : Map(goal);
+    if (!Low()) foreach (var p in planets) if (p.Id == goalId) at = p.Spot;
     foreach (var g in groups) foreach (var p in g.Places) if (p.Id == goalId) at = g.Spot;
     Picture("CircleHollow", at.X, at.Y - 4, 76, 76, amber);
     Picture("Triangle", at.X, at.Y - 56, 26, 16, amber, Math.PI);
     Picture("Triangle", at.X, at.Y - 74, 26, 16, Dim(amber, 0.55), Math.PI);
-}
-
-static Color Danger(int level)
-{
-    return level <= 1 ? new Color(150, 226, 170) : level <= 3 ? new Color(247, 205, 128) : level <= 6 ? new Color(245, 158, 86) : new Color(255, 92, 66);
 }
 
 static string Units(double m)
@@ -789,10 +944,12 @@ void Panel(double x, double y, double w, double h, bool tall)
     Picture("SquareSimple", x + w / 2, y + h / 2, w, h, new Color(10, 12, 16));
     if (tall) Picture("SquareSimple", x, y + h / 2, 1, h, faint); else Picture("SquareSimple", x + w / 2, y, w, 1, faint);
     var p = Chosen();
-    double away = Vector3D.Distance(p == null ? Middle(sector) : p.At, me), left = x + gap, room = w - 2 * gap, right = x + w - gap;
-    string title = p == null ? names[sector] : p.Name, kind = p == null ? "Territory" : new[] { "Planet", "Station", "Ship", "Enemy", "GPS point" }[p.Kind] + " in " + names[sector];
-    string level = "Level " + levels[sector], state = message != "" ? message : Course();
-    var tone = Danger(levels[sector]);
+    bool low = Low();
+    double away = p == null ? 0 : Vector3D.Distance(p.At, me), left = x + gap, room = w - 2 * gap, right = x + w - gap;
+    string where = landed ? world : "Space", title = p == null ? where : p.Name;
+    string kind = p != null ? new[] { "Planet", "Station", "Ship", "Enemy", "GPS point" }[p.Kind] : low ? "Ground map" : landed ? "Space map" : "You are in space";
+    string state = message != "" ? message : Course(), count = list.Count + (list.Count == 1 ? " place" : " places");
+    string scanned = "Scanned " + seen * 100 / (Cells * Cells) + " %", heights = seen == 0 ? "unknown" : Signed(lowest) + " to " + Signed(highest);
     if (!tall)
     {
         double half = room * 0.55;
@@ -803,9 +960,9 @@ void Panel(double x, double y, double w, double h, bool tall)
         y += l * 0.35;
         Words(title, left, y, 1.45, white, TextAlignment.LEFT, half);
         Words(kind, left, y + l * 1.75, 0.95, soft, TextAlignment.LEFT, half);
-        Words(level, right, y + l * 0.2, 1.1, tone, TextAlignment.RIGHT, room * 0.4);
-        Words(list.Count + " known places", right, y + l * 1.75, 0.95, soft, TextAlignment.RIGHT, room * 0.4);
-        Words(Units(away) + ", " + Duration(away), left, y + l * 2.9, 1, white, TextAlignment.LEFT, room);
+        Words(low ? Units(above) + " above ground" : count, right, y + l * 0.2, 1.1, white, TextAlignment.RIGHT, room * 0.42);
+        Words(low ? scanned : landed ? "On " + world : "", right, y + l * 1.75, 0.95, soft, TextAlignment.RIGHT, room * 0.4);
+        Words(p != null ? Units(away) + ", " + Duration(away) : low ? "Ground " + heights : "Select a place with down", left, y + l * 2.9, 1, white, TextAlignment.LEFT, room);
         Words(state, left, y + l * 4.05, 1, goalId == null && message == "" ? soft : amber, TextAlignment.LEFT, room);
         letter = keep;
         return;
@@ -813,13 +970,21 @@ void Panel(double x, double y, double w, double h, bool tall)
     y += gap;
     Words(title, left, y, 1.6, white, TextAlignment.LEFT, room);
     Words(kind, left, y + l * 1.8, 1, soft, TextAlignment.LEFT, room);
-    Picture("Circle", left + l * 0.3, y + l * 3.75, l * 0.55, l * 0.55, tone);
-    Words(level, left + l, y + l * 3.15, 1.1, tone, TextAlignment.LEFT, room);
-    Picture("SquareSimple", x + w / 2, y + l * 4.9, room, 1, faint);
-    double row = l * 1.55, top = y + l * 5.3, end = y - gap + h - l * 5.6;
+    double row = l * 1.55, top = y + l * 3.3;
+    if (low)
+    {
+        Fact("Above ground", Units(above), left, right, top);
+        Fact("Above sea level", Units(sea), left, right, top + l * 1.25);
+        Fact("Ground", heights, left, right, top + l * 2.5);
+        Fact(scanned, cameras.Count == 0 ? "no camera" : cameras.Count == 1 ? "1 camera" : cameras.Count + " cameras", left, right, top + l * 3.75);
+        top += l * 5.2;
+    }
+    Picture("SquareSimple", x + w / 2, top - l * 0.2, room, 1, faint);
+    top += l * 0.2;
+    double end = y - gap + h - l * 5.6;
     int fit = Math.Max(1, (int)((end - top) / row)), at = list.FindIndex(q => q.Id == chosen);
     int first = Math.Max(0, Math.Min(list.Count - fit, at - fit / 2));
-    if (list.Count == 0) Words("Nothing known here", left, top, 1, soft, TextAlignment.LEFT, room);
+    if (list.Count == 0) Words("No places here", left, top, 1, soft, TextAlignment.LEFT, room);
     for (int i = first; i < list.Count && i < first + fit; i++, top += row)
     {
         var q = list[i];
@@ -829,20 +994,33 @@ void Panel(double x, double y, double w, double h, bool tall)
         Words(Units(Vector3D.Distance(q.At, me)), right, top + l * 0.08, 0.95, soft, TextAlignment.RIGHT, room * 0.3);
     }
     y = y - gap + h - l * 5.1;
-    Words("Distance", left, y, 1.05, soft, TextAlignment.LEFT, room * 0.4);
-    Words(Units(away), right, y, 1.05, white, TextAlignment.RIGHT, room * 0.55);
-    Words(Duration(away), right, y + l * 1.2, 0.9, soft, TextAlignment.RIGHT, room);
+    if (p != null)
+    {
+        Fact("Distance", Units(away), left, right, y);
+        Words(Duration(away), right, y + l * 1.2, 0.9, soft, TextAlignment.RIGHT, room);
+    }
     bool set = goalId != null || message != "";
     Picture("SquareSimple", x + w / 2, y + l * 3.4, room, l * 1.7, set ? amber : new Color(30, 34, 40));
     Words(state, x + w / 2, y + l * 2.85, 1, set ? night : soft, TextAlignment.CENTER, room - gap);
 }
 
+void Fact(string what, string value, double left, double right, double y)
+{
+    Words(what, left, y, 0.95, soft, TextAlignment.LEFT, (right - left) * 0.48);
+    Words(value, right, y, 0.95, white, TextAlignment.RIGHT, (right - left) * 0.5);
+}
+
+// Heights are counted from the sea level of the planet.
+static string Signed(double m) { return m.ToString("0") + " m"; }
+
 void Report()
 {
-    Echo("Sector Map\nYou are in " + names[mySector] + "\n" + Course());
+    Echo("Sector Map\n" + (landed ? "You are on " + world : "You are in space") + "\n" + Course());
     if (message != "") Echo(message);
     if (problem != "") Echo("Custom Data: " + problem);
     foreach (var p in learned)
         if (system && planets.Contains(p)) { Echo("This world has a planet of its own. If it is not the Star System, write \"system none\" into the Custom Data."); break; }
-    Echo("Screens: " + screens.Count + ", signals: " + heard.Count + ", Remote Control: " + (pilot == null ? "none" : "ready"));
+    if (seat == null) Echo("Add a cockpit or a Remote Control, or the map cannot tell a planet from space.");
+    else if (landed && cameras.Count == 0) Echo("Put " + Tag + "] into the name of a camera that looks down to scan the ground.");
+    Echo("Screens: " + screens.Count + ", signals: " + heard.Count + ", cameras: " + cameras.Count + ", Remote Control: " + (pilot == null ? "none" : "ready"));
 }

@@ -9,7 +9,7 @@ Programmable Block scripts and mods for Space Engineers 1.
 | [Car Controller](scripts/Car%20Controller/) v1.2 | Gearbox, ABS, traction and stability control, cruise, lights, dashboard, hole detection | Simulator only |
 | [Stabilizer](scripts/Stabilizer/) | Holds a ship's attitude with its gyros, including unbalanced ships | Simulator only |
 | [Long Range Cruise](scripts/Long%20Range%20Cruise/) | Flies far on planets for the least energy per kilometer | Simulator only |
-| [Sector Map](scripts/Sector%20Map/) | Map of the star system on an LCD, with territories, planets, your places and an autopilot course | Simulator only |
+| [Sector Map](scripts/Sector%20Map/) | Map on an LCD: planets and your places in space, the ground around the ship on a planet, and an autopilot course | Simulator only |
 
 ## Mods
 
