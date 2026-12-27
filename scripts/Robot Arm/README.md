@@ -1,0 +1,71 @@
+# Robot Arm
+
+A workshop arm in the style of Tony Stark's robots. It finds damage, reaches over, welds it, nods and goes back to its resting pose. While idle it looks at you.
+
+It works with any mix of rotors, hinges and pistons. The script follows the joints from the welder back to the Programmable Block, so there are no lengths or angles to enter.
+
+## Blocks
+
+| Block | Name | Needed for |
+|---|---|---|
+| Programmable Block | any | Runs the script. Must sit on the grid the arm is bolted to, not on the arm. |
+| 1 Advanced Rotor, 4 Hinges, 2 Pistons | any | The arm. At least 3 joints, 6 or 7 move best. |
+| 1 Welder (more if they face the same way) | `[arm]` | The hand |
+| Conveyors to a cargo container with components | any | Welding. Without components the arm gives up on a block. |
+| Camera | `[arm]` | Optional: armor, ships that are not docked, projections |
+| Sensor, detects ships and players | `[arm]` | Optional: scans a ship when it parks, looks at you |
+| Sensor, detects players | `[arm-stop]` | Recommended: freezes the arm while someone is near. Welders hurt players. |
+| Projector | `[arm]` | Optional: builds the projection. Needs the camera. |
+| LCD panel | `[arm]` | Optional: status |
+
+Example names: `Welder [arm]`, `Door Sensor [arm-stop]`.
+
+## Build the arm
+
+From the floor to the hand, each part placed on the head of the one before:
+
+1. Advanced Rotor, flat on the floor: turns the whole arm
+2. Hinge: shoulder
+3. Piston: upper arm
+4. Hinge: elbow
+5. Piston: forearm
+6. Hinge: wrist, up and down
+7. Hinge turned 90 degrees: wrist, left and right
+8. Welder, pointing away from the arm
+
+- Shoulder, elbow and the first wrist hinge must bend in the same direction, like a finger.
+- Every rotor, hinge and piston has its **base toward the floor** and its head toward the hand.
+- One joint per part. Two pistons side by side pushing the same part don't work.
+- Turn on **Share Inertia Tensor** on all joints and give rotors and hinges high torque.
+
+## First start
+
+1. Load the script. The arm does not move yet.
+2. Pose the arm by hand with the joint sliders: folded up, elbow bent, clear of everything, hand pointing the way it will usually work. Set all velocities back to 0.
+3. Run `sethome`, then `on`. Stand back and keep `stop` on a button.
+
+## Commands
+
+| Command | Effect |
+|---|---|
+| `on` `off` `toggle` | Switch automatic work. `off` finishes by going home. |
+| `stop` | Freeze right now and switch off |
+| `home` | Go to the resting pose |
+| `sethome` | Save the current pose as the resting pose. Run `stop` first. |
+| `scan` | Scan with the camera and weld what it sees |
+| `reload` | Reread the blocks after rebuilding or a fault |
+
+## What it can detect
+
+| Target | How |
+|---|---|
+| Damaged machines, doors, cargo, thrusters and so on, on the base or a ship **docked with a connector** | Exactly, by itself |
+| Armor, and ships that are not docked | Not possible: the game does not show scripts their damage. The camera maps the surface and the arm goes over all of it. |
+| Blocks that are gone completely | Only with a projector |
+
+## Limits
+
+- It keeps the hand off the hull, but does not know where walls, pillars or the ground are. Give it free space.
+- The camera must see the front of the object, and the arm approaches from the camera's side. Mount it above and behind the arm.
+- Projections are built from the camera's side, slowly, a few blocks per scan.
+- Speeds and distances are at the top of `Script.cs`. If the welder stops too far away, lower `Gap`.
