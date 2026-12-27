@@ -38,6 +38,10 @@ From the floor to the hand, each part placed on the head of the one before:
 - One joint per part. Two pistons side by side pushing the same part don't work.
 - Turn on **Share Inertia Tensor** on all joints and give rotors and hinges high torque.
 
+## Space needed
+
+The arm above, on a large grid, works between about 15 and 45 m from its center. Closer than that it can't fold tightly enough. Keep the ring clear of walls and pillars and leave about 35 m of free height.
+
 ## First start
 
 1. Load the script. The arm does not move yet.
@@ -67,5 +71,5 @@ From the floor to the hand, each part placed on the head of the one before:
 
 - It keeps the hand off the hull, but does not know where walls, pillars or the ground are. Give it free space.
 - The camera must see the front of the object, and the arm approaches from the camera's side. Mount it above and behind the arm.
-- Projections are built from the camera's side, slowly, a few blocks per scan.
+- Projections are built from the camera's side, slowly, a few blocks per scan. With the full arm above, the simulator finished only 14 of 20 blocks and touched some new ones.
 - Speeds and distances are at the top of `Script.cs`. If the welder stops too far away, lower `Gap`.
