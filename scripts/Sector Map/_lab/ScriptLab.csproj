@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Compiles ..\Script.cs as the game does, counts its instructions and runs it with stand-ins for the blocks. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <OutputType>Exe</OutputType>
+    <Nullable>disable</Nullable>
+    <SEGame>$(SE_GAME)</SEGame>
+    <SEGame Condition="'$(SEGame)' == ''">C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers</SEGame>
+    <SEBin>$(SEGame)\Bin64</SEBin>
+    <NoWarn>MSB3277;CS1701;CS1702</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" />
+    <Reference Include="$(SEBin)\VRage.dll" />
+    <Reference Include="$(SEBin)\VRage.Game.dll" />
+    <Reference Include="$(SEBin)\VRage.Library.dll" />
+    <Reference Include="$(SEBin)\VRage.Math.dll" />
+    <Reference Include="$(SEBin)\Sandbox.Common.dll" />
+    <Reference Include="$(SEBin)\SpaceEngineers.ObjectBuilders.dll" />
+  </ItemGroup>
+</Project>
