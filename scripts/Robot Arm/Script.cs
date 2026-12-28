@@ -35,14 +35,15 @@ const double Dt = 1 / 6.0;        // Update10
 const double RotorWeight = 0.04;  // 1 rad of rotor costs as much as 5 m of piston
 const double Damping = 0.02;
 
-enum S { Stopped, Homing, Idle, Scan, Travel, Approach, Weld, Retreat, Nod }
+enum S { Stopped, Homing, Idle, Scan, Travel, Approach, Weld, Retreat, Nod, Pick }
 
 class Joint
 {
     public IMyMotorStator R;
     public IMyPistonBase P;
     public double Home, V, Z, Max;
-    public Vector3D Col, Axis;
+    public Vector3D Col, Axis, At;   // where the joint is, live or in a rehearsal
+    public double Q;
     public bool Locked;
     public IMyMechanicalConnectionBlock B { get { return R != null ? (IMyMechanicalConnectionBlock)R : P; } }
     public double Pos { get { return R != null ? R.Angle : P.CurrentPosition; } }
@@ -84,7 +85,7 @@ double bestDist;
 int cursor, ray, projLeft, fixedCount;
 long visitor;
 Vector3D homeTip, homeFwd, lastNormal;  // in this block's grid frame
-string error = "", note = "";
+string error = "", note = "", waiting = "";   // waiting = a joint without power
 
 public Program()
 {
@@ -124,7 +125,7 @@ public void Main(string arg, UpdateType src)
     if (error == "" && state != S.Stopped && !ArmOk()) { Halt(); Go(S.Stopped); }
     frozen = false;
     foreach (var s in stops) if (s.IsWorking && s.IsActive) frozen = true;
-    if (frozen) Halt();
+    if (frozen || waiting != "") Halt();
     else if (error == "") Step();
     if ((int)(now / Dt) % 3 == 0) Status();
 }
@@ -195,7 +196,18 @@ void Step()
         case S.Stopped: return;
 
         case S.Homing:
-            if (!DriveHome() && inState < 40) return;
+            double left = DriveHome();
+            if (left > 0)
+            {
+                if (!Stalled(left)) return;
+                job = null;
+                path.Clear();
+                auto = wantScan = false;
+                Halt();
+                Go(S.Stopped);
+                note = "Can't get home: something blocks the arm, or a joint is too weak. Clear it, then run home or on";
+                return;
+            }
             atHome = true;
             homeTip = ToBase(Tip());
             homeFwd = Vector3D.TransformNormal(Fwd(), MatrixD.Transpose(Me.CubeGrid.WorldMatrix));
@@ -214,6 +226,7 @@ void Step()
 
         case S.Idle: Idle(); return;
         case S.Scan: Scan(); return;
+        case S.Pick: Halt(); Next(); return;
     }
 
     // Travel, Approach, Weld, Retreat all work on the current job
@@ -229,7 +242,10 @@ void Step()
     switch (state)
     {
         case S.Travel:
-            err = Drive(p + n * lift, -n, TravelSpeed);
+            // swing out while there is still way to go sideways, so the hand doesn't cut across edges
+            var way = p + n * lift - Tip();
+            double side = (way - n * Vector3D.Dot(way, n)).Length();
+            err = Drive(p + n * (lift + Math.Min(side * 0.6, lift)), -n, TravelSpeed);
             double aim = Vector3D.Dot(Fwd(), -n);
             if (err < tol * 2 && aim > 0.95) Go(S.Approach);
             else if (Stalled(err + (1 - aim) * 3))
@@ -278,7 +294,13 @@ void Idle()
     if (cursor >= blocks.Count)
     {
         cursor = 0;
-        if (best != null) { var j = best; best = null; Begin(j); return; }
+        if (best != null)
+        {
+            var j = best;
+            best = null;
+            if (Rehearse(j)) Begin(j); else BadSide(j);
+            return;
+        }
         if (!atHome) { Go(S.Homing); return; }
         GridTerminalSystem.GetBlocks(blocks);
     }
@@ -386,6 +408,7 @@ void Check(IMyTerminalBlock t)
     {
         skip[t.EntityId] = now + RetryAfter;
         tried.Remove(t.EntityId);
+        if (bad != 0) note = "Can't reach " + t.CustomName + " from any free side";
         return;
     }
     best = found;
@@ -424,6 +447,13 @@ void Next()
     }
     var next = path[path.Count - 1];
     if (visitor != 0 && !Visible(visitor)) { path.Clear(); note = "The object left"; Next(); return; }
+    if (!Rehearse(next))
+    {
+        // one per tick, a rehearsal is a lot of math
+        path.RemoveAt(path.Count - 1);
+        if (state != S.Weld) Go(S.Pick);
+        return;
+    }
     if (job != null)
     {
         var d = next.Local - job.Local;
@@ -461,6 +491,13 @@ bool Visible(long id)
     return false;
 }
 
+void BadSide(Job j)
+{
+    int bad;
+    tried.TryGetValue(j.Block, out bad);
+    tried[j.Block] = bad | 1 << j.Side;
+}
+
 void GiveUp(string why)
 {
     var b = job.Block != 0 ? GridTerminalSystem.GetBlockWithId(job.Block) : null;
@@ -468,12 +505,7 @@ void GiveUp(string why)
     if (job.Block != 0)
     {
         if (state == S.Weld) skip[job.Block] = now + RetryAfter;
-        else
-        {
-            int bad;
-            tried.TryGetValue(job.Block, out bad);
-            tried[job.Block] = bad | 1 << job.Side;
-        }
+        else BadSide(job);
     }
     if (state == S.Travel)
     {
@@ -560,8 +592,96 @@ bool Stalled(double err)
 // uses the freedom that is left. Damped least squares on the joints as they are now. Returns meters left.
 double Drive(Vector3D goal, Vector3D aim, double speed)
 {
-    var tip = Tip();
-    var f = Fwd();
+    Load();
+    double err = Solve(goal, aim, speed);
+    foreach (var j in joints) SetV(j, j.V);
+    return err;
+}
+
+Vector3D mTip, mFwd;
+
+void Load()
+{
+    mTip = Tip();
+    mFwd = Fwd();
+    foreach (var j in joints)
+    {
+        j.At = j.B.GetPosition();
+        j.Axis = j.R != null ? j.R.WorldMatrix.Down : j.P.WorldMatrix.Up;   // a growing angle turns clockwise seen from the top
+        j.Q = j.Pos;
+    }
+}
+
+// Goes through the whole move without moving anything: can the hand get to the job and to the point above it?
+bool Rehearse(Job t)
+{
+    var n = Vector3D.TransformNormal(t.Normal, t.Grid.WorldMatrix);
+    var p = Vector3D.Transform(t.Local, t.Grid.WorldMatrix) + n * t.Gap;
+    Load();
+    return Imagine(p + n * lift, -n) && Free(t.Grid) && Imagine(p, -n) && Free(t.Grid);
+}
+
+// Is the rehearsed pose clear of the grid being worked on and of the base?
+bool Free(IMyCubeGrid work)
+{
+    var root = joints[0].At;
+    for (int i = 1; i < joints.Count; i++)
+    {
+        var a = joints[i].At;
+        var d = (i + 1 < joints.Count ? joints[i + 1].At : mTip) - a;
+        int n = (int)(d.Length() / 0.8) + 1;
+        for (int k = 1; k <= n; k++)
+        {
+            var p = a + d * k / n;
+            if (Vector3D.DistanceSquared(p, root) < 9) continue;   // right at its own foot
+            if (work.CubeExists(work.WorldToGridInteger(p))) return false;
+            if (work != Me.CubeGrid && Me.CubeGrid.CubeExists(Me.CubeGrid.WorldToGridInteger(p))) return false;
+        }
+    }
+    return true;
+}
+
+bool Imagine(Vector3D goal, Vector3D aim)
+{
+    const double dt = 0.4;
+    double least = double.MaxValue;
+    for (int k = 0, idle = 0; k < 90 && idle < 12; k++)
+    {
+        // the game stops a script that does too much in one tick
+        if (Runtime.CurrentInstructionCount > Runtime.MaxInstructionCount * 0.7) return false;
+        double err = Solve(goal, aim, 10), dot = Vector3D.Dot(mFwd, aim);
+        if (err < tol && dot > 0.8) return true;
+        if (err + (1 - dot) * 3 < least - 0.02) { least = err + (1 - dot) * 3; idle = 0; } else idle++;
+        for (int i = 0; i < joints.Count; i++)
+        {
+            var j = joints[i];
+            double lo = j.R != null ? j.R.LowerLimitRad : j.P.MinLimit, hi = j.R != null ? j.R.UpperLimitRad : j.P.MaxLimit;
+            double d = Math.Max(lo, Math.Min(hi, j.Q + j.V * dt)) - j.Q;
+            j.Q += d;
+            if (j.R == null)
+            {
+                for (int m = i + 1; m < joints.Count; m++) joints[m].At += j.Axis * d;
+                mTip += j.Axis * d;
+                continue;
+            }
+            var turn = MatrixD.CreateFromAxisAngle(j.Axis, d);
+            for (int m = i + 1; m < joints.Count; m++)
+            {
+                joints[m].At = j.At + Vector3D.TransformNormal(joints[m].At - j.At, turn);
+                joints[m].Axis = Vector3D.TransformNormal(joints[m].Axis, turn);
+            }
+            mTip = j.At + Vector3D.TransformNormal(mTip - j.At, turn);
+            mFwd = Vector3D.TransformNormal(mFwd, turn);
+        }
+    }
+    return false;
+}
+
+// Joint speeds that bring the loaded pose closer to the goal. Returns meters left.
+double Solve(Vector3D goal, Vector3D aim, double speed)
+{
+    var tip = mTip;
+    var f = mFwd;
     var e = goal - tip;
     double err = e.Length();
     var v = e * 2;
@@ -576,11 +696,10 @@ double Drive(Vector3D goal, Vector3D aim, double speed)
         j.Locked = false;
         if (j.R != null)
         {
-            j.Axis = j.R.WorldMatrix.Down;      // a growing angle turns clockwise seen from the top
-            j.Col = Vector3D.Cross(j.Axis, tip - j.R.GetPosition());
+            j.Col = Vector3D.Cross(j.Axis, tip - j.At);
             j.Z = Vector3D.Dot(j.Axis, turn) * 1.2;
         }
-        else { j.Col = j.P.WorldMatrix.Up; j.Z = 0; }
+        else { j.Col = j.Axis; j.Z = 0; }
     }
 
     for (int pass = 0; pass <= joints.Count; pass++)
@@ -612,7 +731,7 @@ double Drive(Vector3D goal, Vector3D aim, double speed)
 
     double over = 1;
     foreach (var j in joints) over = Math.Max(over, Math.Abs(j.V) / j.Max);
-    foreach (var j in joints) SetV(j, j.V / over);
+    foreach (var j in joints) j.V /= over;
     return err;
 }
 
@@ -620,19 +739,22 @@ static bool AtLimit(Joint j, double v)
 {
     double lo = j.R != null ? j.R.LowerLimitRad : j.P.MinLimit;
     double hi = j.R != null ? j.R.UpperLimitRad : j.P.MaxLimit;
-    return v < 0 ? j.Pos < lo + 0.01 : j.Pos > hi - 0.01;
+    return v < 0 ? j.Q < lo + 0.01 : j.Q > hi - 0.01;
 }
 
 // All joints arrive together, so the hand follows the same smooth path every time.
-bool DriveHome()
+// Returns how far the joints still have to go, 0 = home.
+double DriveHome()
 {
     double time = 0.7;
+    double left = 0;
     bool done = true;
     foreach (var j in joints)
     {
         double d = j.Home - j.Pos;
         if (j.R != null && j.R.LowerLimitRad < -7 && j.R.UpperLimitRad > 7) d = MathHelper.WrapAngle((float)d);
         if (Math.Abs(d) > 0.03) done = false;
+        left += Math.Abs(d);
         time = Math.Max(time, Math.Abs(d) / j.Max);
         j.V = d;
     }
@@ -642,7 +764,7 @@ bool DriveHome()
         move += (j.R != null ? Vector3D.Cross(j.R.WorldMatrix.Down, tip - j.R.GetPosition()) : j.P.WorldMatrix.Up) * j.V;
     time = Math.Max(time, move.Length() / TravelSpeed);
     foreach (var j in joints) SetV(j, done ? 0 : j.V / time);
-    return done;
+    return done ? 0 : left;
 }
 
 void SetV(Joint j, double v)
@@ -661,8 +783,12 @@ void Halt()
 // ===================== setup =====================
 bool ArmOk()
 {
+    waiting = "";
     foreach (var j in joints)
-        if (!j.B.IsAttached || !j.B.IsWorking) return Fail(j.B.CustomName + " is off, damaged or has no head. Fix it, then run reload");
+    {
+        if (!j.B.IsAttached || !j.B.IsFunctional) return Fail(j.B.CustomName + " is damaged or has no head. Fix it, then run reload");
+        if (!j.B.IsWorking) waiting = j.B.CustomName;
+    }
     foreach (var w in welders)
         if (!w.IsFunctional) return Fail(w.CustomName + " is damaged. Fix it, then run reload");
     return true;
@@ -674,7 +800,7 @@ static bool Has(IMyTerminalBlock b, string tag) { return b.CustomName.IndexOf(ta
 
 void Setup()
 {
-    error = "";
+    error = waiting = "";
     joints.Clear();
     armGrids.Clear();
     job = best = null;
@@ -735,11 +861,11 @@ void Setup()
             if (m.TopGrid != null && armGrids.Contains(m.CubeGrid.EntityId) && armGrids.Add(m.TopGrid.EntityId)) more = true;
     }
 
-    var hand = welders[0];
-    double size = hand.CubeGrid.GridSize;
-    var span = hand.Max - hand.Min;
-    var f = Base6Directions.GetIntVector(hand.Orientation.Forward);
-    tool = (Math.Abs(span.X * f.X + span.Y * f.Y + span.Z * f.Z) + 1) * size / 2;
+    var w0 = welders[0];
+    double size = w0.CubeGrid.GridSize;
+    var cells = w0.Max - w0.Min;
+    var f = Base6Directions.GetIntVector(w0.Orientation.Forward);
+    tool = (Math.Abs(cells.X * f.X + cells.Y * f.Y + cells.Z * f.Z) + 1) * size / 2;
     bool large = size > 1;
     gap = large ? Gap : Gap * 0.6;
     lift = large ? Clearance : Clearance * 0.5;
@@ -750,8 +876,9 @@ void Setup()
     for (int i = 0; i < joints.Count; i++)
     {
         var next = i + 1 < joints.Count ? joints[i + 1].B.GetPosition() : Tip();
-        reach += Vector3D.Distance(joints[i].B.GetPosition(), next);
-        if (joints[i].P != null) reach += joints[i].P.MaxLimit - joints[i].P.CurrentPosition;
+        double len = Vector3D.Distance(joints[i].B.GetPosition(), next);
+        if (joints[i].P != null) len += joints[i].P.MaxLimit - joints[i].P.CurrentPosition;
+        reach += len;
     }
 }
 
@@ -761,7 +888,7 @@ void Status()
     if (error != "") sb.Append("PROBLEM: ").Append(error).Append('\n');
     else
     {
-        sb.Append(frozen ? "Frozen: someone is too close" : Doing()).Append('\n');
+        sb.Append(frozen ? "Frozen: someone is too close" : waiting != "" ? "Waiting: " + waiting + " is switched off or has no power" : Doing()).Append('\n');
         sb.Append(joints.Count).Append(" joints, reach ").Append(reach.ToString("0")).Append(" m\n");
         sb.Append("Blocks fixed: ").Append(fixedCount).Append('\n');
         if (path.Count > 0) sb.Append("Points left: ").Append(path.Count).Append('\n');
@@ -784,6 +911,7 @@ string Doing()
         case S.Approach: return "Closing in on " + JobName();
         case S.Weld: return "Welding " + JobName();
         case S.Retreat: return "Backing off";
+        case S.Pick: return "Planning";
         default: return looking ? "Looking at you" : "Waiting for work";
     }
 }
