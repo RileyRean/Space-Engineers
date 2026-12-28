@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -57,6 +58,8 @@ static class Lab
     static Vector3D here;
     static readonly List<IMyTerminalBlock> blocks = new List<IMyTerminalBlock>();
     static readonly Queue<MyIGCMessage> letters = new Queue<MyIGCMessage>();
+    static readonly Queue<MyIGCMessage> parcels = new Queue<MyIGCMessage>();
+    static readonly List<object> surveys = new List<object>();
     static readonly List<string> flights = new List<string>();
     static readonly List<Vector3D> route = new List<Vector3D>();
     static readonly StringBuilder echo = new StringBuilder();
@@ -159,7 +162,7 @@ static class Lab
 
     static object Start(float w, float h, float tw, float th, bool remote)
     {
-        blocks.Clear(); flights.Clear(); letters.Clear();
+        blocks.Clear(); flights.Clear(); letters.Clear(); parcels.Clear(); surveys.Clear();
         flying = false;
         Fake f;
         var panel = Fake.Make<IPanel>(out f);
@@ -205,9 +208,12 @@ static class Lab
         var listener = Fake.Make<IMyBroadcastListener>(out f);
         f.On["get_HasPendingMessage"] = a => letters.Count > 0;
         f.On["AcceptMessage"] = a => letters.Dequeue();
+        var other = Fake.Make<IMyBroadcastListener>(out f);
+        f.On["get_HasPendingMessage"] = a => parcels.Count > 0;
+        f.On["AcceptMessage"] = a => parcels.Dequeue();
         var igc = Fake.Make<IMyIntergridCommunicationSystem>(out f);
-        f.On["RegisterBroadcastListener"] = a => listener;
-        f.On["SendBroadcastMessage"] = a => { sent++; return null; };
+        f.On["RegisterBroadcastListener"] = a => ((string)a[0]).EndsWith("Ground") ? other : listener;
+        f.On["SendBroadcastMessage"] = a => { if (((string)a[0]).EndsWith("Ground")) surveys.Add(a[1]); else sent++; return null; };
         p.IGC_ContextGetter = () => igc;
         p.Echo = s => echo.AppendLine(s);
         p.Storage = storage;
@@ -244,7 +250,7 @@ static class Lab
         if (folder == null) return;
         Func<float, string> n = v => v.ToString("0.###", CultureInfo.InvariantCulture);
         File.WriteAllLines(Path.Combine(folder, name + ".tsv"), new[] { n(w) + "\t" + n(h) }.Concat(shown.Where(s => s.Data != null).Select(s => string.Join("\t",
-            s.Type, s.Data, n(s.Position.Value.X), n(s.Position.Value.Y), n(s.Size.HasValue ? s.Size.Value.X : 0), n(s.Size.HasValue ? s.Size.Value.Y : 0),
+            s.Type, s.Data.Replace("\n", "/"), n(s.Position.Value.X), n(s.Position.Value.Y), n(s.Size.HasValue ? s.Size.Value.X : 0), n(s.Size.HasValue ? s.Size.Value.Y : 0),
             s.Color.Value.R, s.Color.Value.G, s.Color.Value.B, s.Color.Value.A, n(s.RotationOrScale), s.Alignment))));
     }
 
@@ -257,6 +263,9 @@ GPS:Uranium:2100000.5:0:900000:#FF75C9F1:
 GPS:Wreck:-1500000:0:1000000:
 GPS:Ice:500:60000:40:
 GPS:Cobalt:900:60000:4000:";
+
+    // The dots of the picture that are not black.
+    static int Dots(object p) { return ((string)Get(p, "picture")).Count(d => d > '\uE100'); }
 
     static double Unseen(object p) { return ((double[,])Get(p, "raw")).Cast<double>().Count(double.IsNaN); }
 
@@ -283,7 +292,7 @@ GPS:Cobalt:900:60000:4000:";
 
         Expect("the screen asks for a camera", Shows("No camera scans the ground") && Shows("Not scanned"));
         var painted = (double[,])Get(p, "ground");
-        Expect("one measurement stays under the ship", !double.IsNaN(painted[12, 12]) && painted.Cast<double>().Count(v => !double.IsNaN(v)) <= 5);
+        Expect("one measurement stays under the ship", !double.IsNaN(painted[12, 12]) && painted.Cast<double>().Count(v => !double.IsNaN(v)) <= 5 && Dots(p) < 200);
 
         lenses = 1;
         here = at(0, 0, 3);
@@ -315,9 +324,13 @@ GPS:Cobalt:900:60000:4000:";
         }
         Expect("the heights are right: " + (wrong / count).ToString("0") + " m off, mirrored " + (mirrored / count).ToString("0"), wrong / count < 25 && mirrored > wrong * 2);
         for (int i = 0; i < 3; i++) Run(p);
+        Expect("the picture is 100 x 100 dots", ((string)Get(p, "picture")).Length == 10100 && Dots(p) > 7500);
         Expect("a scanned map has no hint", !Shows("Scanning"));
         Run(p, "down");
         Picture("ground", 1024, 512);
+        for (int i = 0; i < 1500; i++) { Run(p); surveys.Clear(); }
+        Picture("ground-detail", 1024, 512);
+        Console.WriteLine("     after 42 more minutes " + (int)Get(p, "details") * 100 / 2500 + " % of the details");
         Expect("the closest place is selected", ((string)Get(p, "chosen")).Contains("Base"));
 
         Run(p, "go");
@@ -340,11 +353,11 @@ GPS:Cobalt:900:60000:4000:";
         Expect("a far course follows the planet: " + clear().ToString("0") + " m", clear() > 90);
         Run(p, "stop");
         Run(p, "in");
-        Expect("in shows less of the ground", (int)Get(p, "zoom") == 0 && Shows("500 m"));
+        Expect("in shows less of the ground", (int)Get(p, "zoom") == 2 && Shows("500 m"));
         for (int i = 0; i < 9; i++) Run(p, "out");
-        Expect("out shows more", (int)Get(p, "zoom") == 4 && Shows("10.0 km") | Shows("10,0 km"));
+        Expect("out shows more", (int)Get(p, "zoom") == 6 && Shows("10.0 km") | Shows("10,0 km"));
         type.GetMethod("Save").Invoke(p, null);
-        Expect("the zoom is saved", ((string)type.GetProperty("Storage").GetValue(p)).StartsWith("zoom|4"));
+        Expect("the zoom is saved", ((string)type.GetProperty("Storage").GetValue(p)).StartsWith("zoom|6"));
         Run(p, "view");
         Expect("view shows space on a planet", Shows("Space map") && Shows("Mars"));
         Run(p, "view");
@@ -358,6 +371,98 @@ GPS:Cobalt:900:60000:4000:";
         Expect("no zoom in space", Shows("Only for the ground"));
         core = home;
         here = at(0, 0, 1200);
+
+        // Landing.
+        here = at(0, 0, 120);
+        charge = 0;
+        p = Start(512, 512, 512, 512, true);
+        for (int i = 0; i < 9; i++) Run(p, "in");
+        runs = 0;
+        while (Unseen(p) > 125 && runs < 2000) { Run(p); runs++; }
+        Console.WriteLine("     80 % of the landing map after " + runs * 100 / 60 + " s");
+        while ((int)Get(p, "details") < 1750 && runs < 2000) { Run(p); runs++; }
+        for (int i = 0; i < 3; i++) Run(p);
+        Picture("landing", 512, 512);
+        double tilt = Math.Atan(Math.Sqrt(Math.Pow((Hill(at(10, 0, 0) - core.Value) - Hill(at(-10, 0, 0) - core.Value)) / 20, 2) + Math.Pow((Hill(at(0, 10, 0) - core.Value) - Hill(at(0, -10, 0) - core.Value)) / 20, 2))) * 180 / Math.PI;
+        Expect("landing: 70 % of the 4 m squares after " + runs * 100 / 60 + " s from 120 m, slope " + ((double)Get(p, "slope")).ToString("0.0") + " of " + tilt.ToString("0.0"), runs < 2000 && Math.Abs((double)Get(p, "slope") - tilt) < 5);
+
+        // A drone scans, and a ship on the ground without cameras sees it.
+        here = at(0, 0, 1200);
+        lenses = 1;
+        charge = 0;
+        p = Start(512, 512, 512, 512, true);
+        for (int i = 0; i < 300; i++) Run(p);
+        var gifts = surveys.ToList();
+        int drone = (int)Get(p, "seen");
+        lenses = 0;
+        here = at(0, 0, 3);
+        p = Start(512, 512, 512, 512, true);
+        parcels.Enqueue(new MyIGCMessage("rubbish", "SectorMapGround", 7L));
+        foreach (var g in gifts) { parcels.Enqueue(new MyIGCMessage(g, "SectorMapGround", 7L)); Run(p); }
+        for (int i = 0; i < 4; i++) Run(p);
+        Expect("the ground of a drone reaches a ship: " + (int)Get(p, "seen") + " of " + drone, drone > 200 && (int)Get(p, "seen") >= drone * 0.9);
+
+        // The ground survives a reload, also without any camera, and goes on to others.
+        type.GetMethod("Save").Invoke(p, null);
+        storage = (string)type.GetProperty("Storage").GetValue(p);
+        Func<object, int> known = q => ((Array)Get(q, "layers")).Cast<object>().Skip(3).Sum(l => ((System.Collections.IDictionary)l.GetType().GetField("Heights").GetValue(l)).Count);
+        int had = known(p);
+        double dark = Unseen(p);
+        p = Start(512, 512, 512, 512, true);
+        for (int i = 0; i < 4; i++) Run(p);
+        Expect("the ground survives a reload: " + known(p) + " of " + had + " squares in " + storage.Length + " letters", known(p) >= had && Unseen(p) <= dark);
+        surveys.Clear();
+        for (int i = 0; i < 3; i++) Run(p);
+        Expect("saved ground goes on to others", surveys.Count == 3 && ((ImmutableArray<Vector3D>)surveys[0]).All(v => Math.Abs(Above(v)) < 150));
+        var middle = type.GetMethod("Middle", BindingFlags.NonPublic | BindingFlags.Instance);
+        var number = type.GetMethod("Key", BindingFlags.NonPublic | BindingFlags.Instance);
+        bool back = true;
+        foreach (var way in new[] { new Vector3D(1, .3, .2), new Vector3D(-1, .3, -.9), new Vector3D(.1, 1, .2), new Vector3D(.1, -1, -.7), new Vector3D(.5, .3, 1), new Vector3D(-.5, .3, -1) })
+        {
+            var key = number.Invoke(p, new object[] { Vector3D.Normalize(way), 4 });
+            back &= key.Equals(number.Invoke(p, new object[] { middle.Invoke(p, new object[] { key, 4 }), 4 }));
+        }
+        Expect("the middle of a square lies in it", back);
+        var note = type.GetMethod("Note", BindingFlags.NonPublic | BindingFlags.Instance);
+        for (int i = 0; i < 40000; i++) note.Invoke(p, new object[] { at(i % 200 * 150 - 15000, i / 200 * 150 - 15000, 0), 0.0 });
+        Meter.Count = 0;
+        type.GetMethod("Save").Invoke(p, null);
+        int cost = Meter.Count, first = start;
+        storage = (string)type.GetProperty("Storage").GetValue(p);
+        start = 0;
+        p = Start(512, 512, 512, 512, true);
+        for (int i = 0; i < 3; i++) Run(p);
+        Expect("a large map: " + storage.Length + " letters, save " + cost + ", start " + start + ", " + known(p) + " squares", cost < 47000 && start < 45000 && known(p) > 6000);
+        start = Math.Max(start, first);
+        storage = "";
+
+        // The drone follows a ship that drives away.
+        here = at(0, 0, 3);
+        p = Start(512, 512, 512, 512, true);
+        Run(p, "follow rover");
+        Expect("following needs a signal", !flying && Shows("No signal of rover"));
+        double drive = 0, closest = double.MaxValue, late = 0;
+        for (int i = 0; i < 700; i++)
+        {
+            if (i < 500) drive += 30;
+            letters.Enqueue((MyIGCMessage)Activator.CreateInstance(typeof(MyIGCMessage), MyTuple.Create(77L, "My Rover", at(drive, 0, 2), false), "SectorMap", 7L));
+            Run(p);
+            if (i == 0) { Run(p, "follow rover"); Expect("the drone climbs first", flying && Vector3D.Dot(Vector3D.Normalize(last - here), up) > 0.99); }
+            // 60 m/s for 100 ticks.
+            if (flying) { var way = last - here; if (way.Length() <= 100) { here = last; flying = false; } else here += way / way.Length() * 100; }
+            if (i > 40) closest = Math.Min(closest, Above(here));
+            if (i > 100) late = Math.Max(late, Vector3D.Distance(Vector3D.Normalize(here - core.Value) * size, Vector3D.Normalize(at(drive, 0, 0) - core.Value) * size));
+        }
+        Expect("it stays above the ship: at most " + late.ToString("0") + " m beside it, " + closest.ToString("0") + " m above the ground", late < 700 && closest > 900);
+        Expect("the screen names the ship", Shows("Following My Rover"));
+        type.GetMethod("Save").Invoke(p, null);
+        Expect("following survives a reload", ((string)type.GetProperty("Storage").GetValue(p)).Contains("follow|My Rover|77|"));
+        for (int i = 0; i < 20; i++) Run(p);
+        Expect("a lost signal is named", Shows("No signal of My Rover"));
+        Run(p, "stop");
+        Expect("stop ends the following", !flying && Shows("No longer following"));
+        here = at(0, 0, 1200);
+        lenses = 1;
 
         // Every pole and edge of the cube, and a small moon.
         bool fine = true;
@@ -384,7 +489,7 @@ GPS:Cobalt:900:60000:4000:";
         charge = 1e9;
         for (int i = 0; i < 6; i++) Run(p);
         Expect("the ground on twelve screens: " + drawings + " pictures, " + worst + " instructions, start " + start, drawings >= 24 && worst < 45000);
-        Expect("sprites of the ground: " + shown.Length, shown.Length < 850);
+        Expect("sprites of the ground: " + shown.Length, shown.Length < 200);
         lenses = 0;
         copies = 1;
         p = Start(512, 512, 512, 512, true);

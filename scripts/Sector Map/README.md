@@ -19,7 +19,8 @@ The pictures come from the lab. The game uses its own font and shapes. The scrip
 | `here` | Selects nothing |
 | `go` | Sets a course to the selected place |
 | `stop` | Ends the course |
-| `in`, `out` | On a planet: shows less or more of the ground, from 500 m to 10 km around the ship |
+| `in`, `out` | On a planet: shows less or more of the ground, from 100 m to 10 km around the ship |
+| `follow NAME` | On a drone: stays above the ship with this name. `stop` ends it |
 | `view` | On a planet: changes between the ground and the space map |
 
 `next` and `prev` do the same as `down` and `up`.
@@ -33,11 +34,25 @@ A script cannot read the ground of a planet, it has to measure it. It does so in
 - **Below the ship.** This always works, but the map then knows only the ground you have crossed.
 - **With cameras.** Put `[MAP]` into the name of one or more cameras that look down. They scan the ground around the ship.
 
-A camera sees 45 degrees to each side. From 1 km above the ground it reaches about 1 km around the ship, close to the ground much less. It also needs time: in the lab one camera filled 80 % of a map of 1 km around the ship in about 14 minutes, while the ship hovered 1.2 km up. More cameras are faster, and a larger map takes longer.
+A camera sees 45 degrees to each side. From 1 km above the ground it reaches about 1 km around the ship, close to the ground much less. It also needs time: in the lab one camera filled 80 % of a map of 1 km around the ship in about 14 minutes, while the ship hovered 1.2 km up. The finer details take much longer. More cameras are faster, and a larger map takes longer.
 
 Dark squares are not known yet. While most of the map is dark, the screen says what is missing: a camera, power, height or only time. The colours go from green (the lowest ground on the map) to white (the highest). The light comes from the upper left. The arrow is the ship and N is the direction of -Y in the world. Heights are counted from the sea level of the planet.
 
-The script forgets the ground when the world is loaded again or the script is compiled again, and when the ship reaches another planet.
+The picture has 100 x 100 dots. The cameras measure 25 x 25 squares first and then 50 x 50 for the details. Between them the script draws a smooth surface. `Dots` at the top of the script changes the picture, not the measurements.
+
+**Landing:** use `in` until the map shows 100 m around the ship. The squares are then 4 m wide. In the lab one camera filled 80 % of this map in 80 seconds from 120 m up. The panel shows the slope below the ship. Trees, rocks and buildings do not show, so look before you touch down.
+
+The ground is saved with the world, about 13,000 squares of 40 m and more, for the last planet only. Compiling the script again keeps it too.
+
+## A drone as a satellite
+
+Ships, bases and drones that run this script send each other the ground they have measured, if they are friendly and their antennas connect them. They pass on what they got from others. A base or a rover without cameras then shows the ground that a drone has scanned.
+
+1. Build a drone with a Remote Control, thrusters in all directions, an antenna, a programmable block with this script and cameras named `[MAP]` that look down.
+2. The ship to follow needs this script and an antenna too. A script cannot follow a player on foot.
+3. Run the drone's block with `follow NAME`, where NAME is the name of the ship's grid or a part of it. Without a name it takes the closest ship.
+
+The drone climbs first, then stays 1500 m above the highest ground it knows (`Watch` at the top of the script). It works only in the gravity of the planet, and hovering costs energy all the time. If the signal is lost, it waits. `in` and `out` on the drone choose how much it scans.
 
 ## Places
 
@@ -57,7 +72,7 @@ quiet
 
 - `planet 60` is a planet with a radius of 60 km.
 - `system none` hides the planets of the Star System. Use it in other worlds.
-- `quiet` stops this ship from telling others where it is.
+- `quiet` stops this ship from telling others where it is and what ground it has measured.
 
 Ships and stations that run this script see each other on the map if they are friendly and their antennas connect them. A signal disappears after about five minutes of silence.
 

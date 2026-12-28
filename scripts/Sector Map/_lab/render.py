@@ -36,6 +36,13 @@ for path in sorted(Path(sys.argv[1]).glob('*.tsv')):
     for kind, data, x, y, w, h, r, g, b, a, turn, align in rows[1:]:
         x, y, w, h, turn = (float(v) for v in (x, y, w, h, turn))
         x, y, w, h, r, g, b, a = x * ZOOM, y * ZOOM, w * ZOOM, h * ZOOM, int(r), int(g), int(b), int(a)
+        if kind == 'TEXT' and data and ord(data[0]) >= 0xE100:
+            # A picture made of the coloured squares in the Monospace font.
+            lines = data.rstrip('/').split('/')
+            m = Image.new('RGB', (len(lines[0]), len(lines)))
+            m.putdata([tuple((ord(d) - 0xE100 >> s & 7) * 255 // 7 for s in (6, 3, 0)) for line in lines for d in line])
+            screen.paste(m.resize((round(28.8 * turn * m.width * ZOOM), round(28.8 * turn * m.height * ZOOM)), Image.NEAREST), (round(x), round(y)))
+            continue
         if kind == 'TEXT':
             font = ImageFont.load_default(28.8 * turn * ZOOM * 0.8)
             ImageDraw.Draw(screen).text((x, y), data, font=font, fill=(r, g, b), anchor={'LEFT': 'la', 'CENTER': 'ma', 'RIGHT': 'ra'}[align])

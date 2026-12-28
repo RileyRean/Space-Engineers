@@ -9,6 +9,7 @@
 //    go, stop     start or end the course. "go" needs a Remote Control and thrusters in all directions.
 //    in, out      on a planet: show less or more of the ground
 //    view         on a planet: change between the ground and the space map
+//    follow NAME  on a drone: stay above the ship with this name, which also runs this script. "stop" ends it.
 // 3. Paste your GPS points into the Custom Data of this block, one on each line.
 // 4. The map of the ground needs a cockpit or a Remote Control. Put [MAP] into the name of cameras that look down:
 //    they scan the ground around the ship. Without them the map knows only the ground the ship has crossed.
@@ -16,9 +17,13 @@
 // ------------------------------------------------------------ change these if you like
 const string Tag = "[MAP", Channel = "SectorMap";
 // Half the width of the ground map in metres. "in" and "out" move through this list.
-static readonly double[] zooms = { 500, 1000, 2500, 5000, 10000 };
+static readonly double[] zooms = { 100, 250, 500, 1000, 2500, 5000, 10000 };
+// The picture of the ground has this many dots on each side. Fewer dots are less work for a server.
+const int Dots = 100;
 // The course on a planet stays this far above the highest ground the map knows on the way, and ends this far above the place.
 const double Clearance = 300, Hover = 100;
+// "follow" keeps the drone this far above the highest ground around the ship it follows.
+const double Watch = 1500;
 // ------------------------------------------------------------
 
 const string Help = @"; Sector Map. One entry on each line:
@@ -34,8 +39,10 @@ const string Help = @"; Sector Map. One entry on each line:
 // The map is drawn in a square of 960 x 960.
 const double Mid = 480, Rim = 430, Smallest = 200000;
 const int Planet = 0, Station = 1, Ship = 2, Enemy = 3, Point = 4;
-// The ground is drawn as Cells x Cells squares.
-const int Cells = 25, Most = 6000, Few = 30;
+// The cameras measure Cells x Cells squares first, and then four times as many for the details.
+const int Cells = 25, Fine = 50, Most = 6000, Few = 30;
+// The layer with squares of 200 m.
+const int Wide = 5;
 
 class Place
 {
@@ -50,10 +57,13 @@ class Place
 class Group { public List<Place> Places = new List<Place>(); public Vector2D Raw, Spot; }
 struct Body { public Vector2D At; public double Size; }
 // The heights that are known at one zoom, and the order in which they came.
-class Layer { public Dictionary<long, float> Heights = new Dictionary<long, float>(); public Queue<long> Order = new Queue<long>(); }
+struct Square { public float Mean, Peak; }
+class Layer { public Dictionary<long, Square> Heights = new Dictionary<long, Square>(); public Queue<long> Order = new Queue<long>(); }
 
 static readonly Color night = new Color(4, 5, 9), white = new Color(238, 242, 246), soft = new Color(150, 160, 172), faint = new Color(66, 74, 84),
-    amber = new Color(255, 158, 66), red = new Color(255, 78, 54), blue = new Color(130, 205, 255), unseen = new Color(16, 19, 25), grid = new Color(30, 34, 40);
+    amber = new Color(255, 158, 66), red = new Color(255, 78, 54), blue = new Color(130, 205, 255), grid = new Color(30, 34, 40);
+// The first of the 512 coloured squares in the Monospace font of the game. It is black.
+const char Dark = '\uE100';
 // The colours of the ground from the lowest to the highest.
 static readonly Color[] slopes = { new Color(44, 72, 54), new Color(92, 116, 66), new Color(164, 146, 92), new Color(136, 100, 76), new Color(226, 228, 232) };
 
@@ -68,7 +78,14 @@ readonly List<IMyCameraBlock> cameras = new List<IMyCameraBlock>();
 readonly List<IMyTerminalBlock> blocks = new List<IMyTerminalBlock>();
 readonly HashSet<string> ids = new HashSet<string>();
 readonly StringBuilder text = new StringBuilder();
-readonly IMyBroadcastListener radio;
+readonly IMyBroadcastListener radio, survey;
+// The ground this ship has measured itself. Other maps get it over the antennas.
+readonly List<Vector3D> points = new List<Vector3D>(), parcel = new List<Vector3D>();
+int oldest, resend;
+// The ship that this drone follows.
+long followId;
+string followName;
+Vector3D heading;
 IMyRemoteControl pilot;
 IMyShipController seat;
 Vector3D center, me;
@@ -86,11 +103,17 @@ bool landed, spaceView;
 string world = "";
 Vector3D core, up, north, east;
 double round, sea, above;
-int zoom = 1, aim, seen;
-double lowest, highest;
-readonly Layer[] layers = new Layer[zooms.Length];
-readonly double[,] ground = new double[Cells, Cells], raw = new double[Cells, Cells];
-readonly Color[,] shade = new Color[Cells, Cells];
+int zoom = 3, aim, seen, details;
+double lowest, highest, slope;
+// Layer 0 is finer than the smallest zoom. Zoom z uses layer z + 1, and layer z for the details.
+readonly Layer[] layers = new Layer[zooms.Length + 1];
+readonly double[,] ground = new double[Cells, Cells], raw = new double[Cells, Cells], fine = new double[Fine, Fine], light = new double[Fine, Fine];
+readonly bool[,] sure = new bool[Fine, Fine];
+readonly StringBuilder dots = new StringBuilder();
+string picture = "";
+IEnumerator<bool> work, restore;
+// The ground from the last save, until it is read.
+string saved = "";
 
 // The frame that is being drawn: its corner, the size of a map pixel and of the letters.
 List<MySprite> frame = new List<MySprite>();
@@ -112,6 +135,7 @@ public Program()
     for (int i = 0; i < layers.Length; i++) layers[i] = new Layer();
     Load();
     radio = IGC.RegisterBroadcastListener(Channel);
+    survey = IGC.RegisterBroadcastListener(Channel + "Ground");
     if (Me.CustomData.Trim() == "") Me.CustomData = Help;
     Find();
     Update();
@@ -125,7 +149,75 @@ public void Save()
     text.Clear().Append("zoom|").Append(zoom).Append('\n');
     foreach (var p in learned) Line("planet", p.Name, (long)p.Radius + "", p.At);
     if (goalId != null) Line("goal", goalName, goalId, goal);
+    if (followId != 0) Line("follow", followName, followId + "", Vector3D.Zero);
+    // The ground is read bit by bit after the start. If that is not finished, the old text is still the best one.
+    if (restore != null) text.Append(saved);
+    else SaveGround();
     Storage = text.ToString();
+}
+
+// One letter holds one height: Chinese letters are safe in the file of the world and there are enough of them.
+static char Letter(float height) { return (char)(0x4E00 + Math.Max(0, Math.Min(20000, (int)Math.Round(height) + 5000))); }
+static float Read(char letter) { return letter - 0x4E00 - 5000; }
+
+// The squares of 200 m come first, then the rougher ones, then the finer ones, as far as one run can count them.
+void SaveGround()
+{
+    if (layers[Wide].Order.Count == 0) return;
+    text.Append("ground|").Append((long)core.X).Append('|').Append((long)core.Y).Append('|').Append((long)core.Z).Append('|').Append((long)round);
+    foreach (int i in new[] { Wide, Wide + 1, Wide + 2, Wide - 1, Wide - 2 })
+    {
+        var cells = layers[i].Heights;
+        var keys = new long[cells.Count];
+        cells.Keys.CopyTo(keys, 0);
+        Array.Sort(keys);
+        long last = -2;
+        text.Append('|').Append(i).Append(';');
+        foreach (var key in keys)
+        {
+            if (Runtime.CurrentInstructionCount > 42000) break;
+            // Neighbours need no number of their own.
+            if (key != last + 1) text.Append(' ').Append(key).Append(':');
+            var s = cells[key];
+            text.Append(Letter(s.Mean)).Append(Letter(s.Peak));
+            last = key;
+        }
+    }
+    text.Append('\n');
+}
+
+IEnumerator<bool> Restore()
+{
+    var parts = saved.Split('|');
+    long x, y, z, r;
+    if (parts.Length < 6 || !long.TryParse(parts[1], out x) || !long.TryParse(parts[2], out y) || !long.TryParse(parts[3], out z) || !long.TryParse(parts[4], out r)) yield break;
+    var at = new Vector3D(x, y, z);
+    if (!landed) { core = at; round = Math.Max(1000, r); }
+    for (int i = 5; i < parts.Length; i++)
+    {
+        int split = parts[i].IndexOf(';'), number;
+        if (split < 1 || !int.TryParse(parts[i].Substring(0, split), out number) || number < 0 || number >= layers.Length) continue;
+        var l = layers[number];
+        foreach (var run in parts[i].Substring(split + 1).Split(' '))
+        {
+            long key;
+            int from = run.IndexOf(':');
+            if (from < 1 || !long.TryParse(run.Substring(0, from), out key)) continue;
+            for (int j = from + 1; j + 1 < run.Length; j += 2, key++)
+            {
+                // The ship is on another planet now.
+                if (Vector3D.DistanceSquared(at, core) > 1e6) yield break;
+                if (l.Heights.ContainsKey(key) || l.Order.Count >= Most) continue;
+                var s = new Square { Mean = Read(run[j]), Peak = Read(run[j + 1]) };
+                l.Heights[key] = s;
+                l.Order.Enqueue(key);
+                // Other maps get the saved ground too.
+                if (number == Wide && points.Count < 8000) points.Add(core + Middle(key, number) * (round + s.Mean));
+                if (l.Order.Count % 16 == 0) yield return true;
+            }
+            yield return true;
+        }
+    }
 }
 
 // Whole metres are exact enough and look the same in every language of the system.
@@ -139,12 +231,14 @@ void Load()
 {
     foreach (var line in Storage.Split('\n'))
     {
+        if (line.StartsWith("ground|")) { saved = line + "\n"; restore = Restore(); continue; }
         var w = line.Split('|');
         long x, y, z, r;
         int s;
         if (w[0] == "zoom" && w.Length > 1 && int.TryParse(w[1], out s)) zoom = Math.Max(0, Math.Min(zooms.Length - 1, s));
         if (w.Length < 6 || !long.TryParse(w[3], out x) || !long.TryParse(w[4], out y) || !long.TryParse(w[5], out z)) continue;
         if (w[0] == "planet" && long.TryParse(w[2], out r)) learned.Add(World(w[1], r, new Vector3D(x, y, z), soft));
+        if (w[0] == "follow" && long.TryParse(w[2], out r)) { followId = r; followName = w[1]; }
         if (w[0] == "goal") { goalName = w[1]; goalId = w[2]; goal = new Vector3D(x, y, z); }
     }
 }
@@ -163,7 +257,7 @@ public void Main(string argument, UpdateType source)
 {
     argument = argument.Trim().ToLower();
     bool command = argument != "";
-    if (!command && source == UpdateType.Once) { Screens(); return; }
+    if (!command && source == UpdateType.Once) { Work(); return; }
     if (command) { message = ""; spoken = tick; }
     else tick++;
     // After about ten seconds the course is worth more than the last answer.
@@ -172,6 +266,9 @@ public void Main(string argument, UpdateType source)
     if (!command) Radio();
     Update();
     if (!command && landed) Scan();
+    if (!command) Share();
+    if (!command && followId != 0 && tick % 3 == 0) Follow();
+    if (argument == "follow" || argument.StartsWith("follow ")) { Choose(argument.Substring(6).Trim()); argument = ""; }
     switch (argument)
     {
         case "": break;
@@ -238,6 +335,7 @@ void Go()
         message = w.Name + " is in the way";
         return;
     }
+    followId = 0;
     if (!Aim(p, target)) return;
     pilot.AddWaypoint(goal, goalName);
     Fly();
@@ -279,10 +377,11 @@ void GoLow(Place p)
     for (int i = 0; i <= 60; i++)
     {
         double part = turn * i / 60;
-        if (Height(up * Math.Cos(part) + side * Math.Sin(part), 0, layers.Length, out height)) peak = Math.Max(peak, height);
+        if (Peak(up * Math.Cos(part) + side * Math.Sin(part), out height)) peak = Math.Max(peak, height);
         else gaps++;
     }
     double cruise = round + Math.Max(peak + Clearance, sea);
+    followId = 0;
     if (!Aim(p, target)) return;
     if (length > 200)
     {
@@ -301,13 +400,102 @@ void GoLow(Place p)
 void Stop()
 {
     // Leave an autopilot alone that somebody else has started.
-    if (goalId != null && pilot != null && !pilot.Closed)
+    if ((goalId != null || followId != 0) && pilot != null && !pilot.Closed)
     {
         pilot.SetAutoPilotEnabled(false);
         pilot.ClearWaypoints();
     }
-    message = goalId == null ? "There is no course" : "Course ended";
+    message = followId != 0 ? "No longer following" : goalId == null ? "There is no course" : "Course ended";
     goalId = null;
+    followId = 0;
+}
+
+// Without a name the drone follows the selected ship or the closest one.
+void Choose(string name)
+{
+    long best = 0;
+    double least = double.MaxValue;
+    foreach (var h in heard)
+    {
+        string its = h.Value.Name.ToLower();
+        if (name != "" && !its.Contains(name)) continue;
+        double away = Vector3D.Distance(h.Value.At, me);
+        // The exact name and the selected ship go first.
+        if (name == "" ? h.Value.Id == chosen : its == name) away = -1;
+        if (away < least) { least = away; best = h.Key; }
+    }
+    if (best == 0) { message = name == "" ? "No signal of another ship" : "No signal of " + name; return; }
+    if (pilot == null || pilot.Closed) { message = "Following needs a Remote Control"; return; }
+    goalId = null;
+    followId = best;
+    followName = heard[best].Name;
+    heading = Vector3D.Zero;
+    message = "Following " + followName;
+    Follow();
+}
+
+// Keeps the drone above the ship. It flies in short legs, so that it follows the curve of the planet.
+void Follow()
+{
+    Place ship;
+    if (pilot == null || pilot.Closed) { message = "Following needs a Remote Control"; spoken = tick; return; }
+    // Without a fresh signal the drone finishes its last leg and waits there.
+    if (!heard.TryGetValue(followId, out ship) || tick - ship.Age > 12) { message = "No signal of " + followName; spoken = tick; return; }
+    if (!landed || !Local(ship.At)) { message = "Follow works only on one planet"; spoken = tick; return; }
+    var there = Vector3D.Normalize(ship.At - core);
+    double turn = Math.Acos(Math.Max(-1, Math.Min(1, Vector3D.Dot(up, there)))), part = Math.Min(turn, 3000 / round), far = turn * round, height;
+    var side = there - up * Math.Cos(turn);
+    side = side.LengthSquared() < 1e-12 ? Vector3D.CalculatePerpendicularVector(up) : Vector3D.Normalize(side);
+    double peak = sea - above;
+    for (int i = 0; i <= 10; i++)
+        if (Peak(up * Math.Cos(part * i / 10) + side * Math.Sin(part * i / 10), out height)) peak = Math.Max(peak, height);
+    double cruise = Math.Max(peak + Watch, Vector3D.Distance(ship.At, core) - round + 500);
+    // Climb first, then fly over.
+    if (far > 200 && sea < cruise - 300) part = 0;
+    var target = core + (up * Math.Cos(part) + side * Math.Sin(part)) * (round + cruise);
+    double left = Vector3D.Distance(target, me);
+    if (left < 150 || pilot.IsAutoPilotEnabled && Vector3D.Distance(target, heading) < Math.Max(150, left * 0.2)) return;
+    heading = target;
+    pilot.SetAutoPilotEnabled(false);
+    pilot.ClearWaypoints();
+    pilot.AddWaypoint(target, "Above " + followName);
+    Fly();
+}
+
+// Sends what is new and, bit by bit, again what is old, for maps that were out of reach.
+void Share()
+{
+    if (!quiet && landed && points.Count > 0)
+    {
+        for (int i = 0; i < 40 && i < points.Count; i++) parcel.Add(points[resend = (resend + 1) % points.Count]);
+        IGC.SendBroadcastMessage(Channel + "Ground", ImmutableArray.CreateRange(parcel));
+    }
+    parcel.Clear();
+    for (int i = 0; i < 6 && survey.HasPendingMessage; i++)
+    {
+        var letter = survey.AcceptMessage();
+        if (!landed || !(letter.Data is ImmutableArray<Vector3D>)) continue;
+        int count = 0;
+        foreach (var at in (ImmutableArray<Vector3D>)letter.Data)
+        {
+            if (++count > 100 || Vector3D.Distance(at, core) < round * 0.5 || !Local(at)) continue;
+            // What is new here goes on to others later.
+            if (!layers[Wide - 1].Heights.ContainsKey(Key(Vector3D.Normalize(at - core), Wide - 1))) Keep(at);
+            Note(at, 0);
+        }
+    }
+}
+
+void Measured(Vector3D at)
+{
+    parcel.Add(at);
+    Keep(at);
+}
+
+void Keep(Vector3D at)
+{
+    if (points.Count < 8000) points.Add(at);
+    else points[oldest = (oldest + 1) % points.Count] = at;
 }
 
 void Arrive()
@@ -477,7 +665,7 @@ void Feel()
     if (landed != was) { spaceView = false; chosen = null; }
     if (!landed) return;
     seat.TryGetPlanetPosition(out at);
-    if (Vector3D.DistanceSquared(at, core) > 1e6) foreach (var l in layers) { l.Heights.Clear(); l.Order.Clear(); }
+    if (Vector3D.DistanceSquared(at, core) > 1e6) { points.Clear(); foreach (var l in layers) { l.Heights.Clear(); l.Order.Clear(); } }
     core = at;
     sea = height;
     up = Vector3D.Normalize(me - core);
@@ -495,7 +683,9 @@ void Feel()
     }
     if (!seat.TryGetPlanetElevation(MyPlanetElevation.Surface, out height)) { above = Math.Max(0, sea); return; }
     above = height;
-    Note(seat.CenterOfMass, above);
+    var mass = seat.CenterOfMass;
+    if (!layers[0].Heights.ContainsKey(Key(Vector3D.Normalize(mass - core), 0))) Measured(mass - Vector3D.Normalize(mass - core) * above);
+    Note(mass, above);
 }
 
 bool Local(Vector3D at) { return Vector3D.Distance(at, core) < round * 1.5; }
@@ -511,11 +701,15 @@ void Note(Vector3D at, double below)
     {
         var l = layers[i];
         long key = Key(way, i);
-        float old;
-        // The highest point of a square counts, so that no peak gets lost.
-        if (l.Heights.TryGetValue(key, out old)) { if (height > old) l.Heights[key] = height; continue; }
+        Square old;
+        if (l.Heights.TryGetValue(key, out old))
+        {
+            // The map draws the mean. The course needs the highest point, so that no peak gets lost.
+            l.Heights[key] = new Square { Mean = old.Mean + (height - old.Mean) * 0.25f, Peak = Math.Max(old.Peak, height) };
+            continue;
+        }
         if (l.Order.Count >= Most) l.Heights.Remove(l.Order.Dequeue());
-        l.Heights[key] = height;
+        l.Heights[key] = new Square { Mean = height, Peak = height };
         l.Order.Enqueue(key);
     }
 }
@@ -528,18 +722,38 @@ long Key(Vector3D way, int layer)
     if (x >= y && x >= z) { face = way.X > 0 ? 0 : 1; top = x; a = way.Y; b = way.Z; }
     else if (y >= z) { face = way.Y > 0 ? 2 : 3; top = y; a = way.X; b = way.Z; }
     else { face = way.Z > 0 ? 4 : 5; top = z; a = way.X; b = way.Y; }
-    double size = round / (zooms[layer] * 2 / Cells);
+    double size = round / ((layer == 0 ? zooms[0] / 2 : zooms[layer - 1]) * 2 / Cells);
     return (face << 48) + ((long)Math.Floor(Math.Atan2(a, top) * size) + 1000000 << 24) + (long)Math.Floor(Math.Atan2(b, top) * size) + 1000000;
+}
+
+// The direction to the middle of a square, the way back from its number.
+Vector3D Middle(long key, int layer)
+{
+    double size = round / ((layer == 0 ? zooms[0] / 2 : zooms[layer - 1]) * 2 / Cells);
+    double a = Math.Tan(((key >> 24 & 0xFFFFFF) - 1000000 + 0.5) / size), b = Math.Tan(((key & 0xFFFFFF) - 1000000 + 0.5) / size);
+    long face = key >> 48;
+    double top = face % 2 == 0 ? 1 : -1;
+    return Vector3D.Normalize(face < 2 ? new Vector3D(top, a, b) : face < 4 ? new Vector3D(a, top, b) : new Vector3D(a, b, top));
 }
 
 // The height above the sea, from the finest of these layers that knows it.
 bool Height(Vector3D way, int layer, int last, out double height)
 {
-    float found;
+    Square found;
     for (; layer <= last && layer < layers.Length; layer++)
-        if (layers[layer].Heights.TryGetValue(Key(way, layer), out found)) { height = found; return true; }
+        if (layers[layer].Heights.TryGetValue(Key(way, layer), out found)) { height = found.Mean; return true; }
     height = 0;
     return false;
+}
+
+// The highest point that any layer knows around here.
+bool Peak(Vector3D way, out double height)
+{
+    Square found;
+    height = double.MinValue;
+    for (int i = 0; i < layers.Length; i++)
+        if (layers[i].Heights.TryGetValue(Key(way, i), out found)) height = Math.Max(height, found.Peak);
+    return height > double.MinValue;
 }
 
 // The direction from the centre of the planet to a point of the map, in metres to the east and to the north.
@@ -560,82 +774,155 @@ void Scan()
     {
         if (c.Closed || !c.IsWorking) continue;
         var from = c.GetPosition();
-        for (int i = 0; i < 25 && rays < 12; i++)
+        // First the whole map, then the details.
+        for (int i = 0; i < 160 && rays < 40; i++)
         {
+            int layer = i < 80 ? zoom + 1 : zoom;
             // Spreads the points evenly over the map.
             aim = (aim + 1) % 1000000;
             var way = Way((aim * 0.7548776662 % 1 * 2 - 1) * half, (aim * 0.5698402910 % 1 * 2 - 1) * half);
-            if (layers[zoom].Heights.ContainsKey(Key(way, zoom))) continue;
+            if (layers[layer].Heights.ContainsKey(Key(way, layer))) continue;
             // A bit further than the ground should be, because it may lie lower.
             var to = from + (core + way * (round + floor) - from) * 1.2;
             if (!c.CanScan(to)) continue;
             rays++;
             var hit = c.Raycast(to);
-            if (hit.Type == MyDetectedEntityType.Planet && hit.HitPosition.HasValue && Local(hit.HitPosition.Value)) Note(hit.HitPosition.Value, 0);
+            if (hit.Type == MyDetectedEntityType.Planet && hit.HitPosition.HasValue && Local(hit.HitPosition.Value)) { Note(hit.HitPosition.Value, 0); Measured(hit.HitPosition.Value); }
         }
     }
 }
 
-// Prepares the squares for drawing.
-void Survey()
+// Paints the picture of the ground in small steps, because one run may not use more than 50,000 instructions.
+IEnumerator<bool> Paint()
 {
     double half = zooms[zoom], step = half * 2 / Cells, height;
-    lowest = double.MaxValue;
-    highest = double.MinValue;
-    seen = 0;
+    int count = 0;
     for (int y = 0; y < Cells; y++)
-        for (int x = 0; x < Cells; x++)
-        {
-            // The next rougher zoom helps out where this one knows nothing. That does not count as scanned.
-            var way = Way((x + 0.5) * step - half, half - (y + 0.5) * step);
-            bool found = Height(way, zoom, zoom, out height);
-            raw[x, y] = found ? height : double.NaN;
-            if (found) seen++;
-            else found = Height(way, zoom + 1, zoom + 1, out height);
-            ground[x, y] = found ? height : double.NaN;
-            if (!found) continue;
-            lowest = Math.Min(lowest, height);
-            highest = Math.Max(highest, height);
-        }
-    // A few measurements are no map yet. Their rough squares would lie beside the ship and pretend to know more.
-    if (seen < Few)
     {
-        lowest = double.MaxValue;
-        highest = double.MinValue;
-        foreach (double v in raw) if (!double.IsNaN(v)) { lowest = Math.Min(lowest, v); highest = Math.Max(highest, v); }
-        Array.Copy(raw, ground, raw.Length);
+        for (int x = 0; x < Cells; x++)
+        {
+            bool found = Height(Way((x + 0.5) * step - half, half - (y + 0.5) * step), zoom + 1, zoom + 1, out height);
+            raw[x, y] = found ? height : double.NaN;
+            if (found) count++;
+        }
+        yield return true;
     }
-    // Close small gaps with the middle of the squares around them.
+    seen = count;
     for (int y = 0; y < Cells; y++)
+    {
         for (int x = 0; x < Cells; x++)
         {
-            if (!double.IsNaN(raw[x, y])) continue;
-            double sum = 0;
-            int count = 0;
-            for (int i = 0; i < 9; i++)
-            {
-                double v = At(raw, x + i % 3 - 1, y + i / 3 - 1, double.NaN);
-                if (!double.IsNaN(v)) { sum += v; count++; }
-            }
-            if (count >= 3) ground[x, y] = sum / count;
+            ground[x, y] = raw[x, y];
+            if (!double.IsNaN(raw[x, y]) || seen < Few) continue;
+            // Close small gaps with the middle of the squares around them, or with the next rougher layer.
+            int near;
+            double mean = Around(raw, x, y, out near);
+            if (near >= 3) ground[x, y] = mean;
+            else if (Height(Way((x + 0.5) * step - half, half - (y + 0.5) * step), zoom + 2, zoom + 2, out height)) ground[x, y] = height;
         }
-    double range = Math.Max(60, highest - lowest);
-    for (int y = 0; y < Cells; y++)
-        for (int x = 0; x < Cells; x++)
+        yield return true;
+    }
+    // Details where they are known, and a smooth surface between the squares elsewhere.
+    step = half * 2 / Fine;
+    count = 0;
+    double low = double.MaxValue, high = double.MinValue;
+    for (int y = 0; y < Fine; y++)
+    {
+        for (int x = 0; x < Fine; x++)
         {
-            double h = ground[x, y];
-            if (double.IsNaN(h)) { shade[x, y] = unseen; continue; }
+            bool found = Height(Way((x + 0.5) * step - half, half - (y + 0.5) * step), zoom, zoom, out height);
+            if (found) count++;
+            else height = Between(x, y);
+            fine[x, y] = height;
+            sure[x, y] = !double.IsNaN(height);
+            if (!sure[x, y]) continue;
+            low = Math.Min(low, height);
+            high = Math.Max(high, height);
+        }
+        yield return true;
+    }
+    details = count;
+    // The slope under the ship, for landing.
+    int mid = Fine / 2;
+    double right = At(fine, mid + 1, mid, double.NaN) - At(fine, mid - 1, mid, double.NaN), down = At(fine, mid, mid + 1, double.NaN) - At(fine, mid, mid - 1, double.NaN);
+    slope = Math.Atan(Math.Sqrt(right * right + down * down) / (2 * step)) * 180 / Math.PI;
+    lowest = low;
+    highest = high;
+    for (int y = 0; y < Fine; y++)
+    {
+        for (int x = 0; x < Fine; x++)
+        {
             // The light comes from the north-west, the upper left.
-            double rise = At(ground, x + 1, y, h) - At(ground, x - 1, y, h) + At(ground, x, y + 1, h) - At(ground, x, y - 1, h);
-            double light = Math.Max(0.45, Math.Min(1.3, 0.85 + rise / step * 0.5)), place = (h - lowest) / range * (slopes.Length - 1);
-            int low = Math.Max(0, Math.Min(slopes.Length - 2, (int)place));
-            shade[x, y] = Dim(Color.Lerp(slopes[low], slopes[low + 1], (float)Math.Max(0, Math.Min(1, place - low))), light);
+            double h = fine[x, y];
+            light[x, y] = 1;
+            if (!sure[x, y]) continue;
+            double rise = At(fine, x + 1, y, h) - At(fine, x - 1, y, h) + At(fine, x, y + 1, h) - At(fine, x, y - 1, h);
+            light[x, y] = Math.Max(0.4, Math.Min(1.35, 0.9 + rise / step * 0.5));
         }
+        yield return true;
+    }
+    double range = Math.Max(half * 0.06, high - low);
+    dots.Clear();
+    for (int y = 0; y < Dots; y++)
+    {
+        double v = Math.Max(0, Math.Min(Fine - 1.001, (y + 0.5) * Fine / Dots - 0.5));
+        int b = (int)v, nextRow = (int)(v + 0.5);
+        v -= b;
+        for (int x = 0; x < Dots; x++)
+        {
+            double u = Math.Max(0, Math.Min(Fine - 1.001, (x + 0.5) * Fine / Dots - 0.5));
+            int a = (int)u, near = (int)(u + 0.5);
+            if (!sure[near, nextRow]) { dots.Append(Dark); continue; }
+            u -= a;
+            double h = fine[near, nextRow], shine = light[near, nextRow];
+            if (sure[a, b] && sure[a + 1, b] && sure[a, b + 1] && sure[a + 1, b + 1])
+            {
+                h = (fine[a, b] * (1 - u) + fine[a + 1, b] * u) * (1 - v) + (fine[a, b + 1] * (1 - u) + fine[a + 1, b + 1] * u) * v;
+                shine = (light[a, b] * (1 - u) + light[a + 1, b] * u) * (1 - v) + (light[a, b + 1] * (1 - u) + light[a + 1, b + 1] * u) * v;
+            }
+            double place = Math.Max(0, Math.Min(0.999, (h - lowest) / range)) * (slopes.Length - 1);
+            int i = (int)place;
+            place -= i;
+            Color p = slopes[i], q = slopes[i + 1];
+            // The font has eight steps of each colour.
+            int red = Math.Min(7, (int)((p.R + (q.R - p.R) * place) * shine * 7 / 255 + 0.5));
+            int green = Math.Min(7, (int)((p.G + (q.G - p.G) * place) * shine * 7 / 255 + 0.5));
+            int blue = Math.Min(7, (int)((p.B + (q.B - p.B) * place) * shine * 7 / 255 + 0.5));
+            dots.Append((char)(Dark + (red << 6) + (green << 3) + blue));
+        }
+        dots.Append('\n');
+        yield return true;
+    }
+    picture = dots.ToString();
+}
+
+// The mean of the known squares around a square.
+static double Around(double[,] from, int x, int y, out int count)
+{
+    double sum = 0;
+    count = 0;
+    for (int i = 0; i < 9; i++)
+    {
+        double v = At(from, x + i % 3 - 1, y + i / 3 - 1, double.NaN);
+        if (!double.IsNaN(v)) { sum += v; count++; }
+    }
+    return count == 0 ? double.NaN : sum / count;
+}
+
+// The height of a detail on the smooth surface through the middles of the squares.
+double Between(int x, int y)
+{
+    double u = (x + 0.5) * Cells / Fine - 0.5, v = (y + 0.5) * Cells / Fine - 0.5, h = ground[x * Cells / Fine, y * Cells / Fine];
+    if (double.IsNaN(h)) return h;
+    int a = (int)Math.Floor(u), b = (int)Math.Floor(v);
+    u -= a;
+    v -= b;
+    return (At(ground, a, b, h) * (1 - u) + At(ground, a + 1, b, h) * u) * (1 - v) + (At(ground, a, b + 1, h) * (1 - u) + At(ground, a + 1, b + 1, h) * u) * v;
 }
 
 static double At(double[,] from, int x, int y, double other)
 {
-    if (x < 0 || y < 0 || x >= Cells || y >= Cells) return other;
+    if (x < 0 || y < 0 || x >= from.GetLength(0) || y >= from.GetLength(1)) return other;
     double v = from[x, y];
     return double.IsNaN(v) ? other : v;
 }
@@ -750,11 +1037,26 @@ Vector2D Seat(Vector2D raw, double size)
 
 void Draw()
 {
-    if (Low()) Survey();
     // The game sends only the sprites that differ from the last picture, by their position in the list. A player who
     // comes later would miss the rest, so once a minute an empty sprite moves all of them by one.
     if (tick % 36 == 0) flip = !flip;
     drawn = 0;
+    work = Low() ? Paint() : null;
+    Work();
+}
+
+void Work()
+{
+    while (restore != null)
+    {
+        if (Runtime.CurrentInstructionCount > 25000) { Runtime.UpdateFrequency |= UpdateFrequency.Once; return; }
+        if (!restore.MoveNext()) { restore = null; saved = ""; }
+    }
+    while (work != null)
+    {
+        if (Runtime.CurrentInstructionCount > 25000) { Runtime.UpdateFrequency |= UpdateFrequency.Once; return; }
+        if (!work.MoveNext()) work = null;
+    }
     Screens();
 }
 
@@ -842,10 +1144,9 @@ void DrawMap()
 
 void DrawGround()
 {
-    double size = Rim * 2 / Cells, hair = 1.2 / unit, half = zooms[zoom];
-    for (int y = 0; y < Cells; y++)
-        for (int x = 0; x < Cells; x++)
-            Picture("SquareSimple", Mid - Rim + (x + 0.5) * size, Mid - Rim + (y + 0.5) * size, size + hair, size + hair, shade[x, y]);
+    double hair = 1.2 / unit, half = zooms[zoom];
+    // A letter of this font is 28.8 pixels wide and high at the scale 1.
+    frame.Add(new MySprite(SpriteType.TEXT, picture, corner + new Vector2((float)((Mid - Rim) * unit), (float)((Mid - Rim) * unit)), null, white, "Monospace", TextAlignment.LEFT, (float)(Rim * 2 * unit / Dots / 28.8)));
     // Two frames show the scale.
     for (int i = 1; i <= 2; i++)
     {
@@ -875,7 +1176,7 @@ void Hint()
 {
     if (seen >= Cells * Cells / 4) return;
     string what, how;
-    if (cameras.Count == 0) { what = "No camera scans the ground"; how = "Put " + Tag + "] into the name of a camera that looks down"; }
+    if (cameras.Count == 0) { what = "No camera scans the ground"; how = "Put " + Tag + "] into the name of a camera that looks down, or send a drone"; }
     else if (!cameras.Exists(c => !c.Closed && c.IsWorking)) { what = "The camera does not work"; how = "Check its power"; }
     else if (above < zooms[zoom] / 4) { what = "Too low to see much ground"; how = "Fly higher, up to " + Units(zooms[zoom]) + " above the ground"; }
     else { what = "Scanning the ground"; how = "This takes some minutes"; }
@@ -958,6 +1259,7 @@ string Duration(double metres)
 
 string Course()
 {
+    if (followId != 0) return "Following " + followName;
     if (goalId == null) return "No course";
     return (pilot != null && !pilot.Closed && pilot.IsAutoPilotEnabled ? "Flying to " : "Course: ") + goalName + ", " + Units(Vector3D.Distance(goal, me));
 }
@@ -973,7 +1275,8 @@ void Panel(double x, double y, double w, double h, bool tall)
     string where = landed ? world : "Space", title = p == null ? where : p.Name;
     string kind = p != null ? new[] { "Planet", "Station", "Ship", "Enemy", "GPS point" }[p.Kind] : low ? "Ground map" : landed ? "Space map" : "You are in space";
     string state = message != "" ? message : Course(), count = list.Count + (list.Count == 1 ? " place" : " places");
-    string scanned = seen < 6 ? "Not scanned" : "Scanned " + seen * 100 / (Cells * Cells) + " %", heights = seen == 0 ? "unknown" : highest - lowest < 1 ? Signed(lowest) : Signed(lowest) + " to " + Signed(highest);
+    string scanned = seen < 6 ? "Not scanned" : seen < Cells * Cells * 3 / 4 ? "Scanned " + seen * 100 / (Cells * Cells) + " %" : "Details " + details * 100 / (Fine * Fine) + " %", heights = lowest > highest ? "unknown" : highest - lowest < 1 ? Signed(lowest) : Signed(lowest) + " to " + Signed(highest);
+    string steep = double.IsNaN(slope) ? "unknown" : slope.ToString("0") + "°";
     if (!tall)
     {
         double half = room * 0.55;
@@ -986,7 +1289,7 @@ void Panel(double x, double y, double w, double h, bool tall)
         Words(kind, left, y + l * 1.75, 0.95, soft, TextAlignment.LEFT, half);
         Words(low ? Units(above) + " above ground" : count, right, y + l * 0.2, 1.1, white, TextAlignment.RIGHT, room * 0.42);
         Words(low ? scanned : landed ? "On " + world : "", right, y + l * 1.75, 0.95, soft, TextAlignment.RIGHT, room * 0.4);
-        Words(p != null ? Units(away) + ", " + Duration(away) : low ? "Ground " + heights : "Select a place with down", left, y + l * 2.9, 1, white, TextAlignment.LEFT, room);
+        Words(p != null ? Units(away) + ", " + Duration(away) : low ? "Ground " + heights + ", slope " + steep : "Select a place with down", left, y + l * 2.9, 1, white, TextAlignment.LEFT, room);
         Words(state, left, y + l * 4.05, 1, goalId == null && message == "" ? soft : amber, TextAlignment.LEFT, room);
         letter = keep;
         return;
@@ -1000,8 +1303,9 @@ void Panel(double x, double y, double w, double h, bool tall)
         Fact("Above ground", Units(above), left, right, top);
         Fact("Above sea level", Units(sea), left, right, top + l * 1.25);
         Fact("Ground", heights, left, right, top + l * 2.5);
-        Fact(scanned, cameras.Count == 0 ? "no camera" : cameras.Count == 1 ? "1 camera" : cameras.Count + " cameras", left, right, top + l * 3.75);
-        top += l * 5.2;
+        Fact("Slope below", steep, left, right, top + l * 3.75);
+        Fact(scanned, cameras.Count == 0 ? "no camera" : cameras.Count == 1 ? "1 camera" : cameras.Count + " cameras", left, right, top + l * 5);
+        top += l * 6.45;
     }
     Picture("SquareSimple", x + w / 2, top - l * 0.2, room, 1, faint);
     top += l * 0.2;
