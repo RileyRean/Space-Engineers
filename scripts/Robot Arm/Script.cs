@@ -63,6 +63,7 @@ class Job
     public Vector3I Cell;
     public int Side;                // index into Dirs
     public double Gap;
+    public double[] Pre;            // joint positions just above the work, from the rehearsal
     public double Miss;             // how far off the rehearsal ended
     public bool Loose;              // a close call: go there and see if the welder reaches
 }
@@ -103,6 +104,7 @@ readonly Dictionary<string, double> lookedAt = new Dictionary<string, double>();
 readonly Dictionary<long, Vector3D> around = new Dictionary<long, Vector3D>();       // objects seen this round
 Joint tilt;                         // the joint that raises the camera for a look around, and how far
 double tiltTo;
+double[] lookPose;
 S state = S.Stopped;
 Job job, best;
 bool auto, atHome, looking, projScan, worked, frozen;
@@ -228,6 +230,9 @@ void Go(S s)
 {
     state = s;
     inState = stall = noGain = 0;
+    route = null;
+    routeTry = 0;
+    routeMoved = false;
     bestErr = double.MaxValue;
     lastInt = -1;
     if (s != S.Weld && s != S.Touch) Weld(false);
@@ -244,10 +249,12 @@ void Step()
         case S.Stopped: return;
 
         case S.Homing:
-            double left = DriveHome();
-            if (left > 0)
+            var rest = new double[joints.Count];
+            for (int i = 0; i < rest.Length; i++) rest[i] = joints[i].Home;
+            int got = GoTo(rest, null, true);
+            if (got < 1)
             {
-                if (!Stalled(left)) return;
+                if (got == 0) return;
                 job = null;
                 path.Clear();
                 auto = wantScan = false;
@@ -316,6 +323,20 @@ void Step()
     switch (state)
     {
         case S.Travel:
+            if (job.Block != 0 && job.Pre != null)
+            {
+                int there = GoTo(job.Pre, job.Grid, false);
+                if (there == 1) Go(S.Approach);
+                if (there >= 0) return;
+                if (routeMoved) { GiveUp("Something is in the way of "); return; }
+                BadSide(job);
+                whyBlock = job.Block;
+                missBest = 0;
+                whyBest = "something is in the way";
+                job = null;
+                Go(S.Homing);
+                return;
+            }
             // swing out while there is still way to go sideways, so the hand doesn't cut across edges
             var way = p + n * lift - Tip();
             double side = (way - n * Vector3D.Dot(way, n)).Length();
@@ -630,7 +651,7 @@ void Begin(Job j)
 {
     job = j;
     var n = Vector3D.TransformNormal(Vector3D.TransformNormal(j.Normal, j.Grid.WorldMatrix), MatrixD.Transpose(foot.WorldMatrix));
-    Go(!atHome && Vector3D.Dot(n, lastNormal) < 0.7 ? S.Homing : S.Travel);
+    Go(j.Block == 0 && !atHome && Vector3D.Dot(n, lastNormal) < 0.7 ? S.Homing : S.Travel);
 }
 
 // Next scanned point. Slides along the surface if it is flat, lifts off if it is not.
@@ -763,18 +784,19 @@ void LookAround()
         if (a < turn.R.LowerLimitRad) { view++; return; }    // it can't turn that far
         turn.Goal = a;
         if (tilt != null) tilt.Goal = tiltTo;
+        lookPose = new double[joints.Count];
+        for (int i = 0; i < lookPose.Length; i++) lookPose[i] = joints[i].Goal;
+        route = null;
+        routeTry = 0;
         ray = 0;
         stall = 0;
         bestErr = double.MaxValue;
     }
     if (ray == 0)
     {
-        double left = DriveTo();
-        if (left > 0)
-        {
-            if (Stalled(left)) { view++; ray = -1; }         // something is in the way there
-            return;
-        }
+        int got = GoTo(lookPose, null, false);
+        if (got < 0) { view++; ray = -1; }                   // something is in the way there
+        if (got < 1) return;
         cam.EnableRaycast = true;
         stall = 0;
     }
@@ -998,7 +1020,9 @@ bool Rehearse(Job t)
     double exact = t.Side < 6 ? 0.8 : 0.93;       // a slanted way in is narrow
     for (int i = 0; i < 2; i++)
     {
-        if (!Imagine(i == 0 ? p + n * lift : p, -n, exact))
+        bool there = Imagine(i == 0 ? p + n * lift : p, -n, exact);
+        if (i == 0) t.Pre = ModelPose();
+        if (!there)
         {
             // continue to the block itself: maybe only the last bit is missing
             if (i == 0) { double m0 = miss; string w0 = why; Imagine(p, -n, exact); if (miss > m0) { miss = m0; why = w0; } }
@@ -1039,6 +1063,29 @@ bool Free(IMyCubeGrid work)
     return grazes == 0;
 }
 
+// Moves one joint of the model and everything after it.
+void Turn(int i, double d)
+{
+    var j = joints[i];
+    j.Q += d;
+    if (j.R == null)
+    {
+        for (int m = i + 1; m < joints.Count; m++) joints[m].At += j.Axis * d;
+        mTip += j.Axis * d;
+        return;
+    }
+    var turn = MatrixD.CreateFromAxisAngle(j.Axis, d);
+    for (int m = i + 1; m < joints.Count; m++)
+    {
+        joints[m].At = j.At + Vector3D.TransformNormal(joints[m].At - j.At, turn);
+        joints[m].Axis = Vector3D.TransformNormal(joints[m].Axis, turn);
+    }
+    mTip = j.At + Vector3D.TransformNormal(mTip - j.At, turn);
+    mFwd = Vector3D.TransformNormal(mFwd, turn);
+}
+
+double[] ModelPose() { var q = new double[joints.Count]; for (int i = 0; i < q.Length; i++) q[i] = joints[i].Q; return q; }
+
 bool Imagine(Vector3D goal, Vector3D aim, double exact)
 {
     const double dt = 0.4;
@@ -1055,21 +1102,7 @@ bool Imagine(Vector3D goal, Vector3D aim, double exact)
             var j = joints[i];
             double lo = j.R != null ? j.R.LowerLimitRad : j.P.MinLimit, hi = j.R != null ? j.R.UpperLimitRad : j.P.MaxLimit;
             double d = Math.Max(lo, Math.Min(hi, j.Q + j.V * dt)) - j.Q;
-            j.Q += d;
-            if (j.R == null)
-            {
-                for (int m = i + 1; m < joints.Count; m++) joints[m].At += j.Axis * d;
-                mTip += j.Axis * d;
-                continue;
-            }
-            var turn = MatrixD.CreateFromAxisAngle(j.Axis, d);
-            for (int m = i + 1; m < joints.Count; m++)
-            {
-                joints[m].At = j.At + Vector3D.TransformNormal(joints[m].At - j.At, turn);
-                joints[m].Axis = Vector3D.TransformNormal(joints[m].Axis, turn);
-            }
-            mTip = j.At + Vector3D.TransformNormal(mTip - j.At, turn);
-            mFwd = Vector3D.TransformNormal(mFwd, turn);
+            Turn(i, d);
         }
     }
     miss = (goal - mTip).Length();
@@ -1143,14 +1176,137 @@ static bool AtLimit(Joint j, double v)
     return v < 0 ? j.Q < lo + 0.01 : j.Q > hi - 0.01;
 }
 
-// All joints arrive together, so the hand follows the same smooth path every time.
-// Returns how far the joints still have to go, 0 = there.
-double DriveHome()
+// ===================== getting around obstacles =====================
+// A route is a list of joint poses. It is tried on the model first, with room for the thickness of the arm:
+// straight there, by the rest pose, or up over everything and down again.
+const int Routes = 4;
+List<double[]> route;
+int routeTry, routeAt;
+bool routeMoved;
+
+double[] Now() { var q = new double[joints.Count]; for (int i = 0; i < q.Length; i++) q[i] = joints[i].Pos; return q; }
+
+List<double[]> MakeRoute(int kind, double[] goal)
 {
-    foreach (var j in joints) j.Goal = j.Home;
-    return DriveTo();
+    var way = new List<double[]>();
+    if (kind > 0)
+    {
+        // fold (rest pose, or all joints straight = up), turn, unfold
+        var q = Now();
+        if (kind == 3)
+        {
+            // the lowest joint first, and last on the way down
+            if (q.Length > 1) q[1] = Up(1);
+            way.Add((double[])q.Clone());
+        }
+        for (int i = 1; i < q.Length; i++) q[i] = kind == 1 ? joints[i].Home : Up(i);
+        way.Add((double[])q.Clone());
+        q[0] = goal[0];
+        way.Add((double[])q.Clone());
+        if (kind == 3)
+        {
+            for (int i = 2; i < q.Length; i++) q[i] = goal[i];
+            way.Add((double[])q.Clone());
+        }
+    }
+    way.Add(goal);
+    return way;
 }
 
+double Up(int i) { var j = joints[i]; return j.R != null ? Math.Max(j.R.LowerLimitRad, Math.Min(j.R.UpperLimitRad, 0)) : j.P.MinLimit; }
+
+static double Diff(Joint j, double to, double from)
+{
+    double d = to - from;
+    return j.R != null && j.R.LowerLimitRad < -7 && j.R.UpperLimitRad > 7 ? MathHelper.WrapAngle((float)d) : d;
+}
+
+bool Clear(List<double[]> way, IMyCubeGrid work)
+{
+    Load();
+    int start = Bumps(work);
+    // what touches at the very end is the rehearsal's business
+    var keep = way[way.Count - 1];
+    for (int i = 0; i < joints.Count; i++) Turn(i, Diff(joints[i], keep[i], joints[i].Q));
+    int end = Bumps(work);
+    Load();
+    foreach (var q in way)
+    {
+        double most = 0;
+        for (int i = 0; i < q.Length; i++) most = Math.Max(most, Math.Abs(Diff(joints[i], q[i], joints[i].Q)) * (joints[i].R != null ? 1 : 0.15));
+        int steps = Math.Max(1, (int)Math.Ceiling(most / 0.17));
+        var d = new double[q.Length];
+        for (int i = 0; i < d.Length; i++) d[i] = Diff(joints[i], q[i], joints[i].Q) / steps;
+        for (int k = 0; k < steps; k++)
+        {
+            for (int i = 0; i < d.Length; i++) if (d[i] != 0) Turn(i, d[i]);
+            if (Bumps(work) > Math.Max(start, end)) return false;
+            if (Runtime.CurrentInstructionCount > Runtime.MaxInstructionCount * 0.8) return false;
+        }
+    }
+    return true;
+}
+
+// How many places of the modeled arm are inside the base or the work.
+int Bumps(IMyCubeGrid work)
+{
+    int n = 0;
+    var root = joints[0].At;
+    var side = joints[1].Axis * (wide * 0.45);
+    for (int i = 1; i < joints.Count; i++)
+    {
+        var a = joints[i].At;
+        var d = (i + 1 < joints.Count ? joints[i + 1].At : mTip) - a;
+        var over = d.LengthSquared() > 0.01 ? Vector3D.Normalize(Vector3D.Cross(d, side)) * (wide * 0.45) : side;
+        int m = (int)(d.Length() / 0.8) + 1;
+        for (int k = 1; k <= m; k++)
+        {
+            var p = a + d * k / m;
+            if (Vector3D.DistanceSquared(p, root) < 6) continue;
+            if (Solid(p + side + over, work) || Solid(p - side + over, work) || Solid(p + side - over, work) || Solid(p - side - over, work)) n++;
+        }
+    }
+    return n;
+}
+
+bool Solid(Vector3D p, IMyCubeGrid work)
+{
+    return foot.CubeExists(foot.WorldToGridInteger(p)) || work != null && work != foot && work.CubeExists(work.WorldToGridInteger(p));
+}
+
+// Moves to a joint pose by the first route that is clear. 1 = there, 0 = on the way, -1 = no way.
+int GoTo(double[] goal, IMyCubeGrid work, bool must)
+{
+    if (route == null)
+    {
+        foreach (var j in joints) SetV(j, 0);
+        if (routeTry > Routes || routeTry == Routes && !must) return -1;
+        var way = MakeRoute(routeTry == Routes ? 0 : routeTry, goal);
+        if (routeTry < Routes && !Clear(way, work)) { routeTry++; return 0; }   // one per tick, it is a lot of math
+        route = way;
+        routeAt = 0;
+        stall = 0;
+        bestErr = double.MaxValue;
+    }
+    for (int i = 0; i < joints.Count; i++) joints[i].Goal = route[routeAt][i];
+    double left = DriveTo();
+    bool lastLeg = routeAt == route.Count - 1;
+    if (left == 0 || !lastLeg && left < 0.2)
+    {
+        if (lastLeg) return 1;
+        routeAt++;
+        stall = 0;
+        bestErr = double.MaxValue;
+        return 0;
+    }
+    routeMoved = true;
+    // stuck on something the model doesn't know: take the next route from here
+    if (Stalled(left)) { route = null; routeTry++; }
+    return 0;
+}
+
+// All joints arrive together, so the hand follows the same smooth path every time.
+// Returns how far the joints still have to go, 0 = there.
 double DriveTo()
 {
     double time = 0.7;

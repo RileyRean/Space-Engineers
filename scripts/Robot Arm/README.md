@@ -90,5 +90,7 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 - If the rehearsal ends within a meter of a damaged block, the arm goes there anyway and sees if the welder reaches. The status counts the damaged machine blocks and why each is left alone.
 - While resting, the arm welds whatever is right in front of the welder without moving: damaged machine blocks always, anything else if the camera is on the hand.
 - If a rehearsal only grazes the base, the arm still makes a careful attempt at half speed, so it can touch the base there.
+- Before moving, the arm checks the whole way there against the blocks of its base. If the direct way is blocked it goes by its rest pose, or straightens up, turns above the obstacle and comes down again.
+- Things on another grid (a parked ship, rocks, you) are not known beforehand. If the arm gets stuck on one, it tries the next way round.
 - After two trips that don't get to a block, the arm leaves that block alone until you run `on` again.
 - Speeds and distances are at the top of `Script.cs`. If the welder stops too far away, lower `Gap`.
