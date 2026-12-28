@@ -233,10 +233,12 @@ void Go(S s)
     route = null;
     routeTry = 0;
     routeMoved = false;
+    looseUntil = 0;
     bestErr = double.MaxValue;
     lastInt = -1;
     if (s != S.Weld && s != S.Touch) Weld(false);
     if (s != S.Idle) looking = false;
+    else foreach (var j in joints) SetV(j, 0);      // stand still while picking the next block
     if (s == S.Look) ray = -1;
     if (s == S.Homing || s == S.Travel || s == S.Look) atHome = false;
 }
@@ -251,10 +253,12 @@ void Step()
         case S.Homing:
             var rest = new double[joints.Count];
             for (int i = 0; i < rest.Length; i++) rest[i] = joints[i].Home;
-            int got = GoTo(rest, null, true);
+            int got = GoTo(rest, lastGrid, true);
             if (got < 1)
             {
                 if (got == 0) return;
+                if (++homeFails < 3) { Go(S.Homing); note = "Stuck, trying to get free"; return; }
+                homeFails = 0;
                 job = null;
                 path.Clear();
                 auto = wantScan = false;
@@ -264,6 +268,9 @@ void Step()
                 return;
             }
             atHome = true;
+            homeFails = 0;
+            lastGrid = null;
+            if (note == "Stuck, trying to get free") note = "";
             homeTip = ToBase(Tip());
             homeFwd = Vector3D.TransformNormal(Fwd(), MatrixD.Transpose(foot.WorldMatrix));
             lastNormal = Vector3D.Zero;
@@ -359,6 +366,7 @@ void Step()
             Drive(p, -n, WorkSpeed);
             Weld(true);
             worked = true;
+            lastGrid = job.Grid;
             lastNormal = Vector3D.TransformNormal(n, MatrixD.Transpose(foot.WorldMatrix));
             if (job.Block == 0) { if (inState >= Dwell) Next(); return; }
             var b = job.Grid.GetCubeBlock(job.Cell);
@@ -1183,6 +1191,10 @@ const int Routes = 4;
 List<double[]> route;
 int routeTry, routeAt;
 bool routeMoved;
+double looseUntil;                  // pulling the hand back out of whatever it got caught on
+Vector3D looseTo;
+int homeFails;
+IMyCubeGrid lastGrid;               // what was worked on last, the way home goes around it
 
 double[] Now() { var q = new double[joints.Count]; for (int i = 0; i < q.Length; i++) q[i] = joints[i].Pos; return q; }
 
@@ -1277,6 +1289,11 @@ bool Solid(Vector3D p, IMyCubeGrid work)
 // Moves to a joint pose by the first route that is clear. 1 = there, 0 = on the way, -1 = no way.
 int GoTo(double[] goal, IMyCubeGrid work, bool must)
 {
+    if (now < looseUntil)
+    {
+        Drive(looseTo, Fwd(), WorkSpeed);
+        return 0;
+    }
     if (route == null)
     {
         foreach (var j in joints) SetV(j, 0);
@@ -1301,7 +1318,13 @@ int GoTo(double[] goal, IMyCubeGrid work, bool must)
     }
     routeMoved = true;
     // stuck on something the model doesn't know: take the next route from here
-    if (Stalled(left)) { route = null; routeTry++; }
+    if (Stalled(left) || stall > 3)
+    {
+        route = null;
+        routeTry++;
+        looseUntil = now + 2;
+        looseTo = Tip() - Fwd() * lift * 0.5 + joints[0].B.WorldMatrix.Up * lift * 0.5;
+    }
     return 0;
 }
 
@@ -1500,7 +1523,7 @@ string Doing()
         case S.Pick: return "Planning";
         case S.Look: return "Looking around";
         case S.Touch: return "Welding what is in front of me";
-        default: return looking ? "Looking at you" : "Waiting for work";
+        default: return looking ? "Looking at you" : auto && !atHome ? "Planning" : "Waiting for work";
     }
 }
 
