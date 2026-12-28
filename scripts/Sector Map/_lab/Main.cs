@@ -281,7 +281,20 @@ GPS:Cobalt:900:60000:4000:";
         Expect("without cameras the ground below is known", Unseen(p) <= 624 && Unseen(p) >= 620);
         Expect("the script asks for a camera", echo.ToString().Contains("camera that looks down"));
 
+        Expect("the screen asks for a camera", Shows("No camera scans the ground") && Shows("Not scanned"));
+        var painted = (double[,])Get(p, "ground");
+        Expect("one measurement stays under the ship", !double.IsNaN(painted[12, 12]) && painted.Cast<double>().Count(v => !double.IsNaN(v)) <= 5);
+
         lenses = 1;
+        here = at(0, 0, 3);
+        p = Start(512, 512, 512, 512, true);
+        for (int i = 0; i < 30; i++) Run(p);
+        Expect("near the ground the screen asks to fly higher", Shows("Too low"));
+        powered = false;
+        for (int i = 0; i < 3; i++) Run(p);
+        Expect("a camera without power is named", Shows("does not work"));
+        powered = true;
+        here = at(0, 0, 1200);
         charge = 0;
         p = Start(1024, 512, 1024, 512, true);
         int runs = 0;
@@ -302,6 +315,7 @@ GPS:Cobalt:900:60000:4000:";
         }
         Expect("the heights are right: " + (wrong / count).ToString("0") + " m off, mirrored " + (mirrored / count).ToString("0"), wrong / count < 25 && mirrored > wrong * 2);
         for (int i = 0; i < 3; i++) Run(p);
+        Expect("a scanned map has no hint", !Shows("Scanning"));
         Run(p, "down");
         Picture("ground", 1024, 512);
         Expect("the closest place is selected", ((string)Get(p, "chosen")).Contains("Base"));

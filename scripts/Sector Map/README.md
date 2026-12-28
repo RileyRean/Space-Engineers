@@ -4,7 +4,7 @@ A script for the programmable block. It draws a map on an LCD or a cockpit scree
 
 ![The space map and the ground map on a wide LCD](preview.jpg)
 
-The pictures come from the lab. The game uses its own font and shapes. The script has not been tried in the game yet.
+The pictures come from the lab. The game uses its own font and shapes. The script runs in the game, but the scan with cameras has not been confirmed there yet.
 
 ## Set up
 
@@ -35,7 +35,7 @@ A script cannot read the ground of a planet, it has to measure it. It does so in
 
 A camera sees 45 degrees to each side. From 1 km above the ground it reaches about 1 km around the ship, close to the ground much less. It also needs time: in the lab one camera filled 80 % of a map of 1 km around the ship in about 14 minutes, while the ship hovered 1.2 km up. More cameras are faster, and a larger map takes longer.
 
-Dark squares are not known yet. The colours go from green (the lowest ground on the map) to white (the highest). The light comes from the upper left. The arrow is the ship and N is the direction of -Y in the world. Heights are counted from the sea level of the planet.
+Dark squares are not known yet. While most of the map is dark, the screen says what is missing: a camera, power, height or only time. The colours go from green (the lowest ground on the map) to white (the highest). The light comes from the upper left. The arrow is the ship and N is the direction of -Y in the world. Heights are counted from the sea level of the planet.
 
 The script forgets the ground when the world is loaded again or the script is compiled again, and when the ship reaches another planet.
 

@@ -35,7 +35,7 @@ const string Help = @"; Sector Map. One entry on each line:
 const double Mid = 480, Rim = 430, Smallest = 200000;
 const int Planet = 0, Station = 1, Ship = 2, Enemy = 3, Point = 4;
 // The ground is drawn as Cells x Cells squares.
-const int Cells = 25, Most = 6000;
+const int Cells = 25, Most = 6000, Few = 30;
 
 class Place
 {
@@ -597,6 +597,14 @@ void Survey()
             lowest = Math.Min(lowest, height);
             highest = Math.Max(highest, height);
         }
+    // A few measurements are no map yet. Their rough squares would lie beside the ship and pretend to know more.
+    if (seen < Few)
+    {
+        lowest = double.MaxValue;
+        highest = double.MinValue;
+        foreach (double v in raw) if (!double.IsNaN(v)) { lowest = Math.Min(lowest, v); highest = Math.Max(highest, v); }
+        Array.Copy(raw, ground, raw.Length);
+    }
     // Close small gaps with the middle of the squares around them.
     for (int y = 0; y < Cells; y++)
         for (int x = 0; x < Cells; x++)
@@ -854,11 +862,27 @@ void DrawGround()
     var p = Chosen();
     if (p != null && !Inside(p.Raw)) { var at = Edge(p.Raw); Picture("CircleHollow", at.X, at.Y, 40, 40, white); Icon(p.Kind, at.X, at.Y, 22, p.Tint); }
     if (goalId != null && Local(goal)) Target();
+    Hint();
     if (seat == null) return;
     var nose = seat.WorldMatrix.Forward;
     double turn = Math.Atan2(Vector3D.Dot(nose, east), Vector3D.Dot(nose, north));
     Picture("Triangle", Mid, Mid, 34, 46, night, turn);
     Picture("Triangle", Mid, Mid, 24, 34, white, turn);
+}
+
+// Says on the map why it is still empty. A black line under the words keeps them readable.
+void Hint()
+{
+    if (seen >= Cells * Cells / 4) return;
+    string what, how;
+    if (cameras.Count == 0) { what = "No camera scans the ground"; how = "Put " + Tag + "] into the name of a camera that looks down"; }
+    else if (!cameras.Exists(c => !c.Closed && c.IsWorking)) { what = "The camera does not work"; how = "Check its power"; }
+    else if (above < zooms[zoom] / 4) { what = "Too low to see much ground"; how = "Fly higher, up to " + Units(zooms[zoom]) + " above the ground"; }
+    else { what = "Scanning the ground"; how = "This takes some minutes"; }
+    double line = letter / unit, y = Mid + Rim * 0.62, room = Rim * 1.8 * unit;
+    Picture("SquareSimple", Mid, y + line * 1.35, Rim * 1.9, line * 3.3, night);
+    Words(what, Mid, y, 1.15, amber, TextAlignment.CENTER, room);
+    Words(how, Mid, y + line * 1.45, 0.95, white, TextAlignment.CENTER, room);
 }
 
 // The point on the straight way from the ship where the map ends, or the point itself.
@@ -949,7 +973,7 @@ void Panel(double x, double y, double w, double h, bool tall)
     string where = landed ? world : "Space", title = p == null ? where : p.Name;
     string kind = p != null ? new[] { "Planet", "Station", "Ship", "Enemy", "GPS point" }[p.Kind] : low ? "Ground map" : landed ? "Space map" : "You are in space";
     string state = message != "" ? message : Course(), count = list.Count + (list.Count == 1 ? " place" : " places");
-    string scanned = "Scanned " + seen * 100 / (Cells * Cells) + " %", heights = seen == 0 ? "unknown" : Signed(lowest) + " to " + Signed(highest);
+    string scanned = seen < 6 ? "Not scanned" : "Scanned " + seen * 100 / (Cells * Cells) + " %", heights = seen == 0 ? "unknown" : highest - lowest < 1 ? Signed(lowest) : Signed(lowest) + " to " + Signed(highest);
     if (!tall)
     {
         double half = room * 0.55;
