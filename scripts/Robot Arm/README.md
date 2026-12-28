@@ -38,6 +38,10 @@ From the floor to the hand, each part placed on the head of the one before:
 - One joint per part. Two pistons side by side pushing the same part don't work.
 - Turn on **Share Inertia Tensor** on all joints and give rotors and hinges high torque.
 
+Floor plans, one per block level:
+
+![Floor plans for levels 0 to 18](floor-plans.png)
+
 ## Space needed
 
 The arm above, on a large grid, works between about 15 and 45 m from its center. Closer than that it can't fold tightly enough. Keep the ring clear of walls and pillars and leave about 35 m of free height.
