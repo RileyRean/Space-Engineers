@@ -65,6 +65,7 @@ class Job
     public int Side;                // index into Dirs
     public double Gap;
     public double[] Pre;            // joint positions just above the work, from the rehearsal
+    public double[] Fin;            // joint positions at the work
     public double Miss;             // how far off the rehearsal ended
     public bool Loose;              // a close call: go there and see if the welder reaches
 }
@@ -178,7 +179,7 @@ void Command(string a)
     if (a == "toggle") a = auto ? "off" : "on";
     switch (a)
     {
-        case "on": auto = true; skip.Clear(); tried.Clear(); misses.Clear(); closest.Clear(); verdict.Clear(); touchNext.Clear(); bumps.Clear(); feelNext = 0; looked.Clear(); lookNext = 0; view = 0; round = false; scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
+        case "on": auto = true; skip.Clear(); tried.Clear(); misses.Clear(); closest.Clear(); verdict.Clear(); touchNext.Clear(); bumps.Clear(); hunted.Clear(); hunt = huntNext = null; feelNext = 0; looked.Clear(); lookNext = 0; view = 0; round = false; scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
         case "off": auto = round = false; path.Clear(); Leave(); break;
         case "home": round = false; path.Clear(); Leave(); break;
         case "stop": auto = round = false; path.Clear(); job = null; Halt(); Go(S.Stopped); break;
@@ -200,6 +201,10 @@ void Command(string a)
     }
 }
 bool wantScan;
+IMyTerminalBlock hunt, huntNext;    // a block without a simple way in, any pose that gets the welder there will do
+int huntTry;
+bool byPose;                        // moving to the pose of the rehearsal instead of along a line
+readonly Dictionary<long, double> hunted = new Dictionary<long, double>();
 double press;                       // m moved in closer because the welder doesn't touch the block yet
 bool gained;                        // it did get better since the hand got here
 int sidesTried;                     // sides of one block welded for nothing
@@ -221,8 +226,8 @@ long whyBlock;
 readonly Dictionary<long, Job> closest = new Dictionary<long, Job>();     // block -> the way in that nearly works
 readonly Dictionary<long, int> verdict = new Dictionary<long, int>();     // block -> why it is left alone, index into Verdicts
 static readonly string[] Verdicts = { "to do", "too far away", "below the floor", "closed in by other blocks", "arm can't bend there",
-                                      "arm would hit the base", "didn't get there", "parts missing or welder too short", "not on the foundation" };
-readonly int[] tally = new int[9], tallyShown = new int[9];
+                                      "arm would hit the base", "didn't get there", "parts missing or welder too short", "not on the foundation", "too close, the arm can't fold that tight" };
+readonly int[] tally = new int[10], tallyShown = new int[10];
 double hurtShownNear;
 
 // Back off from the work if the hand is at it, otherwise go straight home.
@@ -236,7 +241,7 @@ void Go(S s)
 {
     state = s;
     inState = stall = noGain = press = 0;
-    gained = false;
+    gained = byPose = false;
     route = null;
     routeTry = 0;
     routeMoved = false;
@@ -371,8 +376,17 @@ void Step()
             return;
 
         case S.Approach:
+            if (byPose || job.Side == Dirs.Length)
+            {
+                for (int i = 0; i < joints.Count; i++) joints[i].Goal = job.Fin[i];
+                err = DriveTo(WorkSpeed);
+                if (err == 0) Go(S.Weld);
+                else if (Stalled(err)) { if ((p - Tip()).Length() < Close) Go(S.Weld); else GiveUp("Something is in the way of "); }
+                return;
+            }
             err = Drive(p, -n, WorkSpeed);
             if (err < tol || Stalled(err) && err < Close) Go(S.Weld);     // close enough to try
+            else if (Stalled(err) && job.Fin != null) { byPose = true; stall = 0; bestErr = double.MaxValue; }   // folded up: the rehearsal knows a pose
             else if (Stalled(err)) GiveUp("Something is in the way of ");
             return;
 
@@ -417,7 +431,12 @@ void Step()
             return;
 
         case S.Retreat:
-            err = Drive(p + n * lift, -n, TravelSpeed);
+            if (job.Side == Dirs.Length)
+            {
+                for (int i = 0; i < joints.Count; i++) joints[i].Goal = job.Pre[i];
+                err = DriveTo();
+            }
+            else err = Drive(p + n * lift, -n, TravelSpeed);
             if (err > tol * 2 && !Stalled(err)) return;
             job = null;
             if (path.Count > 0 || projScan) Next();
@@ -430,6 +449,8 @@ void Step()
 void Idle()
 {
     if (!auto) { if (!atHome) Go(S.Homing); else if (round) Go(S.Look); else Look(); return; }
+
+    if (hunt != null) { Hunt(); return; }
 
     // 1. damaged blocks on everything this block is connected to, docked ships included
     int end = Math.Min(cursor + 100, blocks.Count);
@@ -455,6 +476,7 @@ void Idle()
             if (whyBlock != j.Block || miss < missBest) { whyBlock = j.Block; missBest = miss; whyBest = why; }
             return;
         }
+        if (huntNext != null) { hunt = huntNext; huntNext = null; huntTry = 0; checkedAll = false; return; }
         if (!atHome) { Go(S.Homing); return; }
         GridTerminalSystem.GetBlocks(blocks);
     }
@@ -554,7 +576,7 @@ void Check(IMyTerminalBlock t)
     if (armGrids.Contains(g.EntityId)) return;
     var b = g.GetCubeBlock(t.Position);
     if (b == null || !Hurt(b)) return;
-    if (Outside(t.GetPosition()) && !AtTip(t)) { tally[8]++; return; }
+    if (g.IsStatic && Outside(t.GetPosition()) && !AtTip(t)) { tally[8]++; return; }
     double far = Vector3D.Distance(t.GetPosition(), joints[0].B.GetPosition());
     if (hurt++ == 0 || far < hurtNear) { hurtNear = far; hurtName = t.CustomName; }
     double wait;
@@ -574,7 +596,7 @@ void Check(IMyTerminalBlock t)
     // two trips for nothing: leave it alone until the next "on". One: everything else goes first
     int miss;
     misses.TryGetValue(t.EntityId, out miss);
-    if (miss > 1) return;
+    if (miss > 1) { Wish(t); return; }
     double dist = Vector3D.Distance(t.GetPosition(), Tip()) + miss * 1000;
     if (best != null && dist >= bestDist) return;
 
@@ -613,13 +635,20 @@ void Check(IMyTerminalBlock t)
     if (found == null && closest.TryGetValue(t.EntityId, out found)) closest.Remove(t.EntityId);
     if (found == null)
     {
+        Wish(t);
         skip[t.EntityId] = now + RetryAfter;
         tried.Remove(t.EntityId);
         var at = t.GetPosition() - root;
         double up = Vector3D.Dot(at, joints[0].B.WorldMatrix.Up);
         verdict[t.EntityId] = bad != 0 ? (whyBlock == t.EntityId && missBest == 0 ? 5 : 4) : Under(t.GetPosition()) ? 2 : at.Length() > reach ? 1 : 3;
         string where = "Can't reach " + t.CustomName + ", " + Math.Sqrt(Math.Max(0, at.LengthSquared() - up * up)).ToString("0.0") + " m out and " + up.ToString("0.0") + " m up: ";
-        if (bad != 0) note = where + (whyBlock == t.EntityId ? whyBest : "no way in");
+        double out1 = Math.Sqrt(Math.Max(0, at.LengthSquared() - up * up));
+        if (bad != 0 && out1 < reach * 0.4 && missBest > 0)
+        {
+            verdict[t.EntityId] = 9;
+            note = t.CustomName + " is too close, " + out1.ToString("0.0") + " m from the first joint: the arm can't fold that tight. Move it further away";
+        }
+        else if (bad != 0) note = where + (whyBlock == t.EntityId ? whyBest : "no way in");
         else if (note == "") note = where + (Under(t.GetPosition()) ? "below the floor" : at.Length() > reach ? "too far away" : "no free way in for the hand");
         return;
     }
@@ -812,6 +841,111 @@ void BadSide(Job j)
     int bad;
     tried.TryGetValue(j.Block, out bad);
     tried[j.Block] = bad | 1 << j.Side;
+}
+
+// No simple way in: look for any pose, once in a while and after everything else.
+void Wish(IMyTerminalBlock t)
+{
+    double until;
+    if (huntNext == null && (!hunted.TryGetValue(t.EntityId, out until) || now > until) && !Under(t.GetPosition())
+        && Vector3D.Distance(t.GetPosition(), joints[0].B.GetPosition()) < reach) huntNext = t;
+}
+
+// The point of a block that is closest to p.
+Vector3D Nearest(IMyTerminalBlock t, Vector3D p)
+{
+    var g = t.CubeGrid;
+    var l = Vector3D.TransformNormal(p - g.WorldMatrix.Translation, MatrixD.Transpose(g.WorldMatrix)) / g.GridSize;
+    return Vector3D.Transform(Vector3D.Clamp(l, new Vector3D(t.Min) - 0.5, new Vector3D(t.Max) + 0.5) * g.GridSize, g.WorldMatrix);
+}
+
+// One try per tick: start the model in a random pose, let the hand slide to the block from there, and see if anything is in the way.
+void Hunt()
+{
+    const int tries = 60;
+    var t = hunt;
+    if (huntTry++ >= tries || t.CubeGrid.GetCubeBlock(t.Position) == null)
+    {
+        hunted[t.EntityId] = now + 600;
+        hunt = null;
+        return;
+    }
+    Load();
+    var up = joints[0].Axis;
+    var center = t.GetPosition();
+    for (int i = 0; i < joints.Count; i++)
+    {
+        var j = joints[i];
+        double lo = j.R != null ? Math.Max(j.R.LowerLimitRad, -Math.PI) : j.P.MinLimit, hi = j.R != null ? Math.Min(j.R.UpperLimitRad, Math.PI) : j.P.MaxLimit;
+        double to = lo + (hi - lo) * dice.NextDouble();
+        if (i == 0 && huntTry % 4 != 0 && Endless(j))
+        {
+            // turn the arm toward the block, give or take
+            var a = mTip - j.At; a -= up * Vector3D.Dot(a, up);
+            var b = center - j.At; b -= up * Vector3D.Dot(b, up);
+            to = j.Q + Math.Atan2(Vector3D.Dot(Vector3D.Cross(a, b), up), Vector3D.Dot(a, b)) + (dice.NextDouble() - 0.5) * 0.8;
+        }
+        Turn(i, to - j.Q);
+    }
+    var aim = mFwd;
+    bool there = false;
+    for (int k = 0; k < 40 && !there; k++)
+    {
+        if (Runtime.CurrentInstructionCount > Runtime.MaxInstructionCount * 0.6) return;
+        var on = Nearest(t, mTip);
+        var back = mTip - on;
+        if (back.Length() < 0.05) back = mTip - center;
+        if (back.Length() < 0.05) return;
+        back.Normalize();
+        // look at the block, but from wherever the hand happens to be
+        aim = center - mTip;
+        if (aim.Length() < 0.1) return;
+        aim.Normalize();
+        double err = Solve(on + back * gap * 0.7, aim, 10);
+        if (err < tol && Vector3D.Dot(mFwd, aim) > 0.75) { there = true; break; }
+        for (int i = 0; i < joints.Count; i++) Turn(i, Limit(joints[i], joints[i].V * 0.4));
+    }
+    if (!there || Bumps(t.CubeGrid) > 0) return;
+
+    // nothing between the welder and the block?
+    var g = t.CubeGrid;
+    var own = g.GetCubeBlock(t.Position);
+    var touch = Nearest(t, mTip);
+    for (int k = 0; k <= 4; k++)
+    {
+        var c = g.WorldToGridInteger(mTip + (touch - mTip) * k / 4.3);
+        if (c.IsInsideInclusiveEnd(t.Min, t.Max)) break;
+        if (g.CubeExists(c)) return;
+    }
+    var world = MatrixD.Transpose(g.WorldMatrix);
+    var found = new Job { Grid = g, Block = t.EntityId, Cell = own.Position, Side = Dirs.Length, Gap = 0 };
+    found.Normal = Vector3D.TransformNormal(-mFwd, world);
+    found.Local = Vector3D.TransformNormal(mTip - g.WorldMatrix.Translation, world);
+    found.Fin = ModelPose();
+    // and out again the way the welder points, as far as it goes
+    var away = -mFwd;
+    var from = mTip;
+    found.Pre = found.Fin;
+    for (int k = 0; k < 25; k++)
+    {
+        Solve(from + away * lift, -away, 10);
+        for (int i = 0; i < joints.Count; i++) Turn(i, Limit(joints[i], joints[i].V * 0.4));
+        if (Bumps(g) > 0) break;
+        found.Pre = ModelPose();
+    }
+    hunted[t.EntityId] = now + 120;
+    hunt = null;
+    misses.Remove(t.EntityId);
+    Go(S.Idle);
+    job = found;
+    Go(S.Travel);
+}
+
+// How much of a step the limits of a joint allow.
+static double Limit(Joint j, double d)
+{
+    double lo = j.R != null ? j.R.LowerLimitRad : j.P.MinLimit, hi = j.R != null ? j.R.UpperLimitRad : j.P.MaxLimit;
+    return Math.Max(lo, Math.Min(hi, j.Q + d)) - j.Q;
 }
 
 // How far the hand may move into the space of a block: to its middle.
@@ -1114,7 +1248,7 @@ bool Rehearse(Job t)
     for (int i = 0; i < 2; i++)
     {
         bool there = Imagine(i == 0 ? p + n * lift : p, -n, exact);
-        if (i == 0) t.Pre = ModelPose();
+        if (i == 0) t.Pre = ModelPose(); else t.Fin = ModelPose();
         if (!there)
         {
             // continue to the block itself: maybe only the last bit is missing
@@ -1507,7 +1641,7 @@ double Apart(double[] q)
 
 // All joints arrive together, so the hand follows the same smooth path every time.
 // Returns how far the joints still have to go, 0 = there.
-double DriveTo()
+double DriveTo(double speed = TravelSpeed)
 {
     double time = 0.7;
     double left = 0;
@@ -1525,7 +1659,7 @@ double DriveTo()
     var move = Vector3D.Zero;
     foreach (var j in joints)
         move += (j.R != null ? Vector3D.Cross(j.R.WorldMatrix.Down, tip - j.R.GetPosition()) : j.P.WorldMatrix.Up) * j.V;
-    time = Math.Max(time, move.Length() / TravelSpeed);
+    time = Math.Max(time, move.Length() / speed);
     foreach (var j in joints) SetV(j, done ? 0 : j.V / time);
     return done ? 0 : left;
 }
