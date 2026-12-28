@@ -41,7 +41,7 @@ const double RotorWeight = 0.04;  // 1 rad of rotor costs as much as 5 m of pist
 const double Damping = 0.02;
 const double Close = 1.0;         // m off that is still worth a try with the welder
 
-enum S { Stopped, Homing, Idle, Scan, Travel, Approach, Weld, Retreat, Nod, Pick, Look }
+enum S { Stopped, Homing, Idle, Scan, Travel, Approach, Weld, Retreat, Nod, Pick, Look, Touch }
 
 class Joint
 {
@@ -175,7 +175,7 @@ void Command(string a)
     if (a == "toggle") a = auto ? "off" : "on";
     switch (a)
     {
-        case "on": auto = true; skip.Clear(); tried.Clear(); misses.Clear(); closest.Clear(); verdict.Clear(); looked.Clear(); lookNext = 0; view = 0; scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
+        case "on": auto = true; skip.Clear(); tried.Clear(); misses.Clear(); closest.Clear(); verdict.Clear(); touchNext.Clear(); feelNext = 0; looked.Clear(); lookNext = 0; view = 0; scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
         case "off": auto = false; path.Clear(); Leave(); break;
         case "home": path.Clear(); Leave(); break;
         case "stop": auto = false; path.Clear(); job = null; Halt(); Go(S.Stopped); break;
@@ -202,6 +202,10 @@ int hurt, hurtShown;                // damaged machine blocks found in this pass
 double hurtNear;
 string hurtName = "", hurtShownName = "", sight = "";
 int sawArm, sawFar, sawLow, sawWork;
+IMyTerminalBlock touching;          // a damaged block right in front of the welder, null = something only the camera sees
+double feelNext;
+readonly Dictionary<long, double> touchNext = new Dictionary<long, double>();
+int grazes;                         // places where the rehearsed arm would run into the base
 bool nearly;                        // the last rehearsal ended close to the block, clear of everything
 string why = "", whyBest = "";      // why the last rehearsal failed, and the closest try for the current block
 double miss, missBest;
@@ -226,7 +230,7 @@ void Go(S s)
     inState = stall = noGain = 0;
     bestErr = double.MaxValue;
     lastInt = -1;
-    if (s != S.Weld) Weld(false);
+    if (s != S.Weld && s != S.Touch) Weld(false);
     if (s != S.Idle) looking = false;
     if (s == S.Look) ray = -1;
     if (s == S.Homing || s == S.Travel || s == S.Look) atHome = false;
@@ -279,6 +283,23 @@ void Step()
         case S.Idle: Idle(); return;
         case S.Scan: Scan(); return;
         case S.Look: LookAround(); return;
+
+        case S.Touch:
+            // no moving, just weld what is there for as long as it helps
+            foreach (var j in joints) SetV(j, 0);
+            Weld(true);
+            var tb = touching != null ? touching.CubeGrid.GetCubeBlock(touching.Position) : null;
+            if (touching != null && (tb == null || !Hurt(tb))) { fixedCount++; Go(S.Homing); return; }
+            if (tb == null) { if (inState > 4) Go(S.Homing); return; }
+            double now1 = tb.BuildIntegrity - tb.CurrentDamage;
+            if (now1 > lastInt + 0.01) { lastInt = now1; noGain = 0; }
+            else if ((noGain += Dt) > 4)
+            {
+                verdict[touching.EntityId] = 7;
+                note = "Touching " + touching.CustomName + " but it isn't getting better. Does the welder get parts?";
+                Go(S.Homing);
+            }
+            return;
         case S.Pick: Halt(); Next(); return;
     }
 
@@ -298,7 +319,7 @@ void Step()
             // swing out while there is still way to go sideways, so the hand doesn't cut across edges
             var way = p + n * lift - Tip();
             double side = (way - n * Vector3D.Dot(way, n)).Length();
-            err = Drive(p + n * (lift + Math.Min(side * 0.6, lift)), -n, TravelSpeed);
+            err = Drive(p + n * (lift + Math.Min(side * 0.6, lift)), -n, job.Loose ? TravelSpeed * 0.5 : TravelSpeed);
             double aim = Vector3D.Dot(Fwd(), -n);
             if (err < tol * 2 && aim > 0.95) Go(S.Approach);
             else if (Stalled(err + (1 - aim) * 3))
@@ -343,7 +364,8 @@ void Idle()
 
     // 1. damaged blocks on everything this block is connected to, docked ships included
     int end = Math.Min(cursor + 100, blocks.Count);
-    for (; cursor < end; cursor++) Check(blocks[cursor]);
+    for (; cursor < end && state == S.Idle; cursor++) Check(blocks[cursor]);
+    if (state != S.Idle) return;
     if (cursor >= blocks.Count)
     {
         cursor = 0;
@@ -360,7 +382,7 @@ void Idle()
             if (j.Loose || Rehearse(j)) { closest.Remove(j.Block); Begin(j); return; }
             BadSide(j);
             Job c;
-            if (nearly && (!closest.TryGetValue(j.Block, out c) || miss < c.Miss)) { j.Miss = miss; j.Loose = true; closest[j.Block] = j; }
+            if (nearly && (!closest.TryGetValue(j.Block, out c) || (miss == 0 ? 5 : miss) < c.Miss)) { j.Miss = miss == 0 ? 5 : miss; j.Loose = true; closest[j.Block] = j; }
             if (whyBlock != j.Block || miss < missBest) { whyBlock = j.Block; missBest = miss; whyBest = why; }
             return;
         }
@@ -368,6 +390,8 @@ void Idle()
         GridTerminalSystem.GetBlocks(blocks);
     }
     if (!atHome || !checkedAll) return;       // repairs come before looking around
+
+    if (handCam && now > feelNext && Feel()) return;
 
     if (cam != null)
     {
@@ -426,6 +450,33 @@ static bool Hurt(IMySlimBlock b)
     return b.BuildIntegrity - b.CurrentDamage < b.MaxIntegrity * 0.995f;
 }
 
+// Is this block within the welder's reach right now, without moving?
+bool AtTip(IMyTerminalBlock t)
+{
+    var g = t.CubeGrid;
+    var p = Vector3D.TransformNormal(Tip() + Fwd() * 0.4 - g.WorldMatrix.Translation, MatrixD.Transpose(g.WorldMatrix)) / g.GridSize;
+    var near = Vector3D.Clamp(p, new Vector3D(t.Min) - 0.5, new Vector3D(t.Max) + 0.5);
+    return (p - near).Length() * g.GridSize < tol * 4;
+}
+
+// Something in front of the welder that only the camera can see, such as armor?
+bool Feel()
+{
+    feelNext = now + 2;
+    // aim at the spot in front of the welder's tip, the camera sits beside it
+    var to = Vector3D.TransformNormal(Tip() + Fwd() * tol * 4 - cam.GetPosition(), MatrixD.Transpose(cam.WorldMatrix));
+    double range = to.Length();
+    float yaw = (float)MathHelper.ToDegrees(Math.Atan2(to.X, -to.Z)), pitch = (float)MathHelper.ToDegrees(Math.Atan2(to.Y, Math.Sqrt(to.X * to.X + to.Z * to.Z)));
+    cam.EnableRaycast = true;
+    if (Math.Abs(yaw) > 44 || Math.Abs(pitch) > 44 || !cam.CanScan(range)) return false;
+    var e = cam.Raycast(range, pitch, yaw);
+    if (e.IsEmpty() || !IsGrid(e) || armGrids.Contains(e.EntityId)) return false;
+    feelNext = now + 60;
+    touching = null;
+    Go(S.Touch);
+    return true;
+}
+
 // Remember the closest damaged block that has a free side. The best side is the one the hand already
 // points at when it is home, then the one facing the arm. A side that didn't work is not used twice.
 void Check(IMyTerminalBlock t)
@@ -436,6 +487,14 @@ void Check(IMyTerminalBlock t)
     if (b == null || !Hurt(b)) return;
     double far = Vector3D.Distance(t.GetPosition(), joints[0].B.GetPosition());
     if (hurt++ == 0 || far < hurtNear) { hurtNear = far; hurtName = t.CustomName; }
+    double wait;
+    if (atHome && state == S.Idle && AtTip(t) && (!touchNext.TryGetValue(t.EntityId, out wait) || now > wait))
+    {
+        touchNext[t.EntityId] = now + 60;
+        touching = t;
+        Go(S.Touch);
+        return;
+    }
     int say;
     verdict.TryGetValue(t.EntityId, out say);
     tally[say]++;
@@ -598,7 +657,7 @@ void Next()
     }
     var next = path[path.Count - 1];
     if (visitor != 0 && !Visible(visitor)) { path.Clear(); note = "The object left"; Next(); return; }
-    if (!Rehearse(next) && !(next.Loose = nearly && projScan))    // unknown objects: no close calls, the arm would bump into them
+    if (!Rehearse(next) && !(next.Loose = nearly && projScan && grazes == 0))    // unknown objects: no close calls, the arm would bump into them
     {
         // one per tick, a rehearsal is a lot of math
         path.RemoveAt(path.Count - 1);
@@ -947,7 +1006,14 @@ bool Rehearse(Job t)
             miss = Vector3D.Distance(mTip, p);
             return false;
         }
-        if (!Free(t.Grid)) { miss = 0; why = "the arm would hit the base"; return false; }
+        if (!Free(t.Grid))
+        {
+            // only a brush, as far as a model can tell: worth one careful try when nothing else works
+            nearly = grazes <= 3 && Imagine(p, -n, exact) && (Free(t.Grid) || grazes <= 3);
+            miss = 0;
+            why = "the arm would hit the base";
+            return false;
+        }
     }
     return true;
 }
@@ -955,6 +1021,7 @@ bool Rehearse(Job t)
 // Is the rehearsed pose clear of the grid being worked on and of the base?
 bool Free(IMyCubeGrid work)
 {
+    grazes = 0;
     var root = joints[0].At;
     for (int i = 1; i < joints.Count; i++)
     {
@@ -965,11 +1032,11 @@ bool Free(IMyCubeGrid work)
         {
             var p = a + d * k / n;
             if (Vector3D.DistanceSquared(p, root) < 9) continue;   // right at its own foot
-            if (work.CubeExists(work.WorldToGridInteger(p))) return false;
-            if (work != foot && foot.CubeExists(foot.WorldToGridInteger(p))) return false;
+            if (work.CubeExists(work.WorldToGridInteger(p))) grazes++;
+            else if (work != foot && foot.CubeExists(foot.WorldToGridInteger(p))) grazes++;
         }
     }
-    return true;
+    return grazes == 0;
 }
 
 bool Imagine(Vector3D goal, Vector3D aim, double exact)
@@ -1276,6 +1343,7 @@ string Doing()
         case S.Retreat: return "Backing off";
         case S.Pick: return "Planning";
         case S.Look: return "Looking around";
+        case S.Touch: return "Welding what is in front of me";
         default: return looking ? "Looking at you" : "Waiting for work";
     }
 }

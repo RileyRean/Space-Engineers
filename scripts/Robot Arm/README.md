@@ -88,5 +88,7 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 - Damaged blocks and objects lower than the floor the first joint stands on are ignored. If the arm stands on a pedestal, raise `Below` at the top of the script by the pedestal's height in meters.
 - The status lists every rotor and hinge with its angle and limits, and says why a block can't be reached. `TOO NARROW` means the limits leave less than about 115° of movement: set hinges to -90° and 90°.
 - If the rehearsal ends within a meter of a damaged block, the arm goes there anyway and sees if the welder reaches. The status counts the damaged machine blocks and why each is left alone.
+- While resting, the arm welds whatever is right in front of the welder without moving: damaged machine blocks always, anything else if the camera is on the hand.
+- If a rehearsal only grazes the base, the arm still makes a careful attempt at half speed, so it can touch the base there.
 - After two trips that don't get to a block, the arm leaves that block alone until you run `on` again.
 - Speeds and distances are at the top of `Script.cs`. If the welder stops too far away, lower `Gap`.
