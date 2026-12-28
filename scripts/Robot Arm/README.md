@@ -79,9 +79,10 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 
 - It keeps the hand off the hull, but does not know where walls, pillars or the ground are. Give it free space.
 - The camera must see the front of the object, and the arm approaches from the camera's side. Mount it above and behind the arm.
-- A camera on the hand scans from the resting pose, so that pose must look at the work.
+- **Looking around:** with the `[arm]` camera next to the welder, facing the same way, the arm turns all the way around once a minute (`LookEvery`) and looks for objects within reach. The first joint must be a rotor. It goes over each object it finds once, and again if it moves or comes back. It leaves out the grid it is bolted to. The camera sees shapes, not damage, so undamaged objects get the same treatment. `scan` starts a round right away.
+- The hand sweeps a full circle at the height of the rest pose, so keep that circle free. In the simulator the small arm covered a test object completely; the large arm found objects but welded only about a third of them.
 - Projections are built from the camera's side, slowly, a few blocks per scan. With the full arm above, the simulator finished only 18 of 20 blocks and touched some new ones.
 - Before each job the script rehearses the move and skips sides it can't reach or where the arm would hit the base or a docked ship. It checks the end poses, not the whole way there. Ships that are not docked are not part of that check.
 - If it can't get home it stops and says so. After a power cut it carries on by itself.
-- After two trips that don't get to a block, the arm leaves that block alone until you run `on` again. To ignore everything beyond a distance, set `MaxReach` at the top of the script, in meters from the first joint.
+- After two trips that don't get to a block, the arm leaves that block alone until you run `on` again.
 - Speeds and distances are at the top of `Script.cs`. If the welder stops too far away, lower `Gap`.

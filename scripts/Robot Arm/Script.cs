@@ -6,7 +6,8 @@
  *
  *  Put [arm] in the name of:
  *    welder(s)     the hand (required)
- *    camera        scans objects that are not docked, and armor
+ *    camera        scans objects that are not docked, and armor. Next to the welder, facing the same way,
+ *                  the arm looks around with it by itself
  *    sensor        starts a scan when a ship parks, and lets the arm look at you
  *    projector     the arm builds what it projects (needs the camera)
  *    LCD panels    status
@@ -23,11 +24,11 @@ const double WorkSpeed   = 0.8;   // m/s at the hand, close to the work
 const double JointSpeed  = 0.35;  // rad/s, fastest any rotor or hinge may turn
 const double Clearance   = 3.0;   // m kept from the hull while moving between jobs (half on small grid)
 const double Gap         = 0.6;   // m between the welder and a damaged block. Lower it if the arm stops short
-const double MaxReach    = 0;     // m from the first joint. Blocks farther away are ignored. 0 = work it out
 const double Dwell       = 3.0;   // s spent on each scanned point
 const double ScanRange   = 40;    // m, camera range
 const double ScanAngle   = 35;    // deg to each side, camera scan (the game allows 45)
 const int    ScanRays    = 25;    // rays per side, so 25 = 625 rays
+const double LookEvery   = 60;    // s between looks around with a camera on the hand, 0 = only when you run scan
 const double RetryAfter  = 120;   // s before a block that could not be fixed is tried again
 const bool   LookAtYou   = true;  // follow a player the [arm] sensor sees, while idle
 // ------------------------------
@@ -36,13 +37,13 @@ const double Dt = 1 / 6.0;        // Update10
 const double RotorWeight = 0.04;  // 1 rad of rotor costs as much as 5 m of piston
 const double Damping = 0.02;
 
-enum S { Stopped, Homing, Idle, Scan, Travel, Approach, Weld, Retreat, Nod, Pick }
+enum S { Stopped, Homing, Idle, Scan, Travel, Approach, Weld, Retreat, Nod, Pick, Look }
 
 class Joint
 {
     public IMyMotorStator R;
     public IMyPistonBase P;
-    public double Home, V, Z, Max;
+    public double Home, Goal, V, Z, Max;
     public Vector3D Col, Axis, At;   // where the joint is, live or in a rehearsal
     public double Q;
     public bool Locked;
@@ -80,6 +81,17 @@ static readonly Vector3I[] Dirs = { new Vector3I(1, 0, 0), new Vector3I(-1, 0, 0
 IMyCubeGrid foot;                   // the grid the arm is bolted to
 IMyCameraBlock cam;
 IMyProjector proj;
+bool handCam;                       // the camera sits next to the welder and looks the same way
+const int LookWide = 11, LookHigh = 11;
+int views = 8;                      // more when the hand is far out, so nothing falls between two views
+int view;                           // where in the round the arm looks
+long target;                        // the object being scanned from this view, 0 = an ordinary scan
+MatrixD targetTurn;
+double lookNext;
+readonly Dictionary<string, Vector3D> looked = new Dictionary<string, Vector3D>();   // object + view -> where it was
+readonly Dictionary<long, Vector3D> around = new Dictionary<long, Vector3D>();       // objects seen this round
+Joint tilt;                         // the joint that raises the camera for a look around, and how far
+double tiltTo;
 S state = S.Stopped;
 Job job, best;
 bool auto, atHome, looking, projScan, worked, frozen;
@@ -152,7 +164,7 @@ void Command(string a)
     if (a == "toggle") a = auto ? "off" : "on";
     switch (a)
     {
-        case "on": auto = true; skip.Clear(); tried.Clear(); misses.Clear(); scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
+        case "on": auto = true; skip.Clear(); tried.Clear(); misses.Clear(); looked.Clear(); lookNext = 0; view = 0; scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
         case "off": auto = false; path.Clear(); Leave(); break;
         case "home": path.Clear(); Leave(); break;
         case "stop": auto = false; path.Clear(); job = null; Halt(); Go(S.Stopped); break;
@@ -165,6 +177,8 @@ void Command(string a)
             if (cam == null) { note = "No camera with " + Tag; break; }
             path.Clear();
             visitor = 0;
+            if (handCam) looked.Clear();
+            view = 0;
             wantScan = true;
             Leave();
             break;
@@ -188,7 +202,8 @@ void Go(S s)
     lastInt = -1;
     if (s != S.Weld) Weld(false);
     if (s != S.Idle) looking = false;
-    if (s == S.Homing || s == S.Travel) atHome = false;
+    if (s == S.Look) ray = -1;
+    if (s == S.Homing || s == S.Travel || s == S.Look) atHome = false;
 }
 
 // ===================== what to do =====================
@@ -215,7 +230,14 @@ void Step()
             homeTip = ToBase(Tip());
             homeFwd = Vector3D.TransformNormal(Fwd(), MatrixD.Transpose(foot.WorldMatrix));
             lastNormal = Vector3D.Zero;
+            if (handCam) FindTilt();
             if (job != null) { Go(S.Travel); return; }
+            if (wantScan && handCam && !(proj != null && proj.IsWorking && proj.RemainingBlocks > 0))
+            {
+                wantScan = false;
+                Go(S.Look);
+                return;
+            }
             if (wantScan) { StartScan(proj != null && proj.IsWorking && proj.RemainingBlocks > 0); return; }
             if (worked && path.Count == 0) { worked = false; Go(S.Nod); return; }
             cursor = 0; best = null;
@@ -229,6 +251,7 @@ void Step()
 
         case S.Idle: Idle(); return;
         case S.Scan: Scan(); return;
+        case S.Look: LookAround(); return;
         case S.Pick: Halt(); Next(); return;
     }
 
@@ -330,6 +353,9 @@ void Idle()
         }
         scanned.IntersectWith(present);
         if (found != 0) { scanned.Add(found); visitor = found; StartScan(false); return; }
+
+        // 4. take a look around
+        if (handCam && LookEvery > 0 && now > lookNext) { Go(S.Look); return; }
     }
     Look();
 }
@@ -415,7 +441,7 @@ void Check(IMyTerminalBlock t)
     {
         skip[t.EntityId] = now + RetryAfter;
         tried.Remove(t.EntityId);
-        if (bad != 0) note = "Can't reach " + t.CustomName + " from any free side";
+        if (bad != 0) note = "Can't reach " + t.CustomName + (Vector3D.Distance(t.GetPosition(), root) < reach * 0.45 ? ": too close to the arm" : " from any free side");
         return;
     }
     best = found;
@@ -464,7 +490,7 @@ void Next()
     if (job != null)
     {
         var d = next.Local - job.Local;
-        if (state == S.Weld && (projScan || Math.Abs(Vector3D.Dot(d, next.Normal)) > 0.5 || d.Length() > step * 2.5)) { Go(S.Retreat); return; }
+        if (state == S.Weld && (projScan || Math.Abs(Vector3D.Dot(d, next.Normal)) > 0.5 || Vector3D.Dot(job.Normal, next.Normal) < 0.9 || d.Length() > step * 2.5)) { Go(S.Retreat); return; }
         path.RemoveAt(path.Count - 1);
         job = next;
         Go(S.Approach);
@@ -533,10 +559,144 @@ void GiveUp(string why)
 }
 
 // ===================== camera scan =====================
+// Keep the rest pose, turn it to eight sides one after the other and tilt the hand to look out and down. Anything that is not the base
+// and stands within reach gets scanned from there and welded, once. It is done again if it moves or comes back.
+void LookAround()
+{
+    if (view >= views)
+    {
+        // forget what has left
+        foreach (var k in new List<string>(looked.Keys)) if (!around.ContainsKey(long.Parse(k.Split(':')[0]))) looked.Remove(k);
+        around.Clear();
+        view = 0;
+        lookNext = now + LookEvery;
+        Go(S.Homing);
+        return;
+    }
+    var turn = joints[0];
+    if (ray < 0)
+    {
+        foreach (var j in joints) j.Goal = j.Home;
+        double a = turn.Home + view * MathHelper.TwoPi / views;
+        if (a > turn.R.UpperLimitRad - 0.01) a -= MathHelper.TwoPi;
+        if (a < turn.R.LowerLimitRad) { view++; return; }    // it can't turn that far
+        turn.Goal = a;
+        if (tilt != null) tilt.Goal = tiltTo;
+        ray = 0;
+        stall = 0;
+        bestErr = double.MaxValue;
+    }
+    if (ray == 0)
+    {
+        double left = DriveTo();
+        if (left > 0)
+        {
+            if (Stalled(left)) { view++; ray = -1; }         // something is in the way there
+            return;
+        }
+        cam.EnableRaycast = true;
+        stall = 0;
+    }
+    var root = turn.B.GetPosition();
+    double range = reach + 2;
+    for (int k = 0; k < 20 && ray < LookWide * LookHigh && cam.CanScan(range); k++, ray++)
+    {
+        stall = 0;
+        var e = cam.Raycast(range, Angle(ray / LookWide, LookHigh, 43), Angle(ray % LookWide, LookWide, 43));
+        if (e.IsEmpty() || !e.HitPosition.HasValue || !IsGrid(e) || armGrids.Contains(e.EntityId) || e.EntityId == foot.EntityId) continue;
+        around[e.EntityId] = e.Position;
+        if (Vector3D.Distance(e.HitPosition.Value, root) > reach || e.Velocity.Length() > 0.2f || !InView(e.HitPosition.Value)) continue;
+        var key = e.EntityId + ":" + view;
+        Vector3D was;
+        if (looked.TryGetValue(key, out was) && Vector3D.Distance(was, e.Position) < 1) continue;
+        looked[key] = e.Position;
+        visitor = 0;
+        StartScan(false);
+        target = e.EntityId;
+        targetTurn = e.Orientation;
+        return;
+    }
+    if (ray >= LookWide * LookHigh) { view++; ray = -1; }
+    else if ((stall += Dt) > 10) { note = "The camera can't scan. Is it powered?"; view = views; }
+}
+
+// Which joint points the hand 60 degrees down and away from the arm, seen from the rest pose?
+void FindTilt()
+{
+    tilt = null;
+    var up = joints[0].B.WorldMatrix.Up;
+    var outward = Tip() - joints[0].B.GetPosition();
+    outward -= up * Vector3D.Dot(outward, up);
+    if (outward.Length() < 1) return;
+    outward.Normalize();
+    double high = Math.Max(tool, Vector3D.Dot(Tip() - foot.GetPosition(), up));
+    views = Math.Max(8, Math.Min(16, (int)Math.Ceiling(MathHelper.TwoPi * Vector3D.Dot(Tip() - joints[0].B.GetPosition(), outward) / (high * 1.5))));
+    var side = Vector3D.Cross(up, outward);
+    for (int i = joints.Count - 1; i > 0 && tilt == null; i--)
+    {
+        var r = joints[i].R;
+        if (r == null || Math.Abs(Vector3D.Dot(r.WorldMatrix.Down, side)) < 0.7) continue;
+        double now = Math.Atan2(Vector3D.Dot(Fwd(), up), Vector3D.Dot(Fwd(), outward));   // height of the view, + = up
+        double up1 = Vector3D.Dot(r.WorldMatrix.Down, side) > 0 ? -1 : 1;                 // which way raises it
+        tilt = joints[i];
+        tiltTo = Math.Max(r.LowerLimitRad, Math.Min(r.UpperLimitRad, r.Angle + up1 * MathHelper.WrapAngle((float)(-Math.PI / 3 - now))));
+    }
+}
+
+static float Angle(int i, int count, double max) { return (float)((i * 2.0 / (count - 1) - 1) * max); }
+
+// Every view covers its own slice around the arm, so nothing is done twice.
+bool InView(Vector3D p)
+{
+    var up = joints[0].B.WorldMatrix.Up;
+    var a = p - joints[0].B.GetPosition();
+    var b = cam.GetPosition() - joints[0].B.GetPosition();
+    a -= up * Vector3D.Dot(a, up);
+    b -= up * Vector3D.Dot(b, up);
+    if (a.Length() < 0.1 || b.Length() < 0.1) return true;
+    return Vector3D.Dot(Vector3D.Normalize(a), Vector3D.Normalize(b)) > Math.Cos(Math.PI / views * 1.1);
+}
+
+// The side of the object a scanned point is on: across its closest neighbors, then the nearest axis of the
+// object from where the hand can come straight in. Zero = there is none.
+Vector3D Face(Vector2I k, Vector3D back)
+{
+    var c = hits[k];
+    var n = Vector3D.Zero;                        // no close neighbors: too uncertain, leave the point out
+    double near = step * 4;
+    for (int q = 0; q < 4; q++)
+    {
+        Vector3D a, b;
+        if (!hits.TryGetValue(new Vector2I(k.X + (q & 1) * 2 - 1, k.Y), out a) || !hits.TryGetValue(new Vector2I(k.X, k.Y + (q & 2) - 1), out b)) continue;
+        double size = (a - c).Length() + (b - c).Length();
+        var x = Vector3D.Cross(a - c, b - c);
+        if (size >= near || x.LengthSquared() < 1e-4) continue;
+        near = size;
+        n = Vector3D.Normalize(x) * (Vector3D.Dot(x, back) < 0 ? -1 : 1);
+    }
+    var best = Vector3D.Zero;
+    double most = 0.3;
+    foreach (var d in Dirs)
+    {
+        var w = Vector3D.TransformNormal(new Vector3D(d), targetTurn);
+        double s = Vector3D.Dot(w, n);
+        if (s < 0.9 || s <= most || Vector3D.Dot(w, back) < 0.05) continue;
+        bool free = true;
+        foreach (var h in hits.Values)
+        {
+            double out1 = Vector3D.Dot(h - c, w);
+            if (out1 > gap * 2 && (h - c - w * out1).Length() < tool * 0.5) { free = false; break; }
+        }
+        if (free) { most = s; best = w; }
+    }
+    return best;
+}
+
 void StartScan(bool projection)
 {
     wantScan = false;
     projScan = projection;
+    target = 0;
     if (projection) { projLeft = proj.RemainingBlocks; visitor = 0; }
     ray = 0;
     hits.Clear();
@@ -549,14 +709,17 @@ void StartScan(bool projection)
 void Scan()
 {
     var m = cam.WorldMatrix;
+    double step = target != 0 ? this.step * 0.7 : this.step;   // slanted view: points land farther apart
     int total = ScanRays * ScanRays;
-    for (int k = 0; k < 20 && ray < total && cam.CanScan(ScanRange); k++, ray++)
+    double range = target != 0 ? reach + 2 : ScanRange;
+    for (int k = 0; k < 20 && ray < total && cam.CanScan(range); k++, ray++)
     {
         stall = 0;
-        float yaw = (float)((ray % ScanRays * 2.0 / (ScanRays - 1) - 1) * ScanAngle);
-        float pitch = (float)((ray / ScanRays * 2.0 / (ScanRays - 1) - 1) * ScanAngle);
-        var e = cam.Raycast(ScanRange, pitch, yaw);
+        float yaw = Angle(ray % ScanRays, ScanRays, target != 0 ? 43 : ScanAngle);
+        float pitch = Angle(ray / ScanRays, ScanRays, target != 0 ? 43 : ScanAngle);
+        var e = cam.Raycast(range, pitch, yaw);
         if (e.IsEmpty() || !e.HitPosition.HasValue || !IsGrid(e) || armGrids.Contains(e.EntityId)) continue;
+        if (target != 0 && (e.EntityId != target || !InView(e.HitPosition.Value))) continue;
         // a projection grows out of the projector's own grid; otherwise the workshop itself is not a target
         if (projScan ? e.EntityId != proj.CubeGrid.EntityId : e.EntityId == foot.EntityId) continue;
         var d = e.HitPosition.Value - m.Translation;
@@ -578,8 +741,16 @@ void Scan()
     // stay clear of raised edges, and leave room for the block a projection is about to get
     double off = projScan ? proj.CubeGrid.GridSize + 0.3 : gap * 2;
     foreach (var k in keys)
-        if (Vector3D.Distance(hits[k], root) < reach)
-            path.Add(new Job { Grid = foot, Local = ToBase(hits[k]), Normal = normal, Gap = off });
+    {
+        if (Vector3D.Distance(hits[k], root) >= reach) continue;
+        if (target != 0)
+        {
+            var face = Face(k, m.Backward);
+            if (face.LengthSquared() < 0.5) continue;
+            normal = Vector3D.TransformNormal(face, inv);
+        }
+        path.Add(new Job { Grid = foot, Local = ToBase(hits[k]), Normal = normal, Gap = off });
+    }
     note = "Scan: " + hits.Count + " points seen, " + path.Count + " in reach";
     if (path.Count == 0) { if (projScan) projRetry = now + RetryAfter; projScan = false; }
     job = null;
@@ -760,15 +931,21 @@ static bool AtLimit(Joint j, double v)
 }
 
 // All joints arrive together, so the hand follows the same smooth path every time.
-// Returns how far the joints still have to go, 0 = home.
+// Returns how far the joints still have to go, 0 = there.
 double DriveHome()
+{
+    foreach (var j in joints) j.Goal = j.Home;
+    return DriveTo();
+}
+
+double DriveTo()
 {
     double time = 0.7;
     double left = 0;
     bool done = true;
     foreach (var j in joints)
     {
-        double d = j.Home - j.Pos;
+        double d = j.Goal - j.Pos;
         if (j.R != null && j.R.LowerLimitRad < -7 && j.R.UpperLimitRad > 7) d = MathHelper.WrapAngle((float)d);
         if (Math.Abs(d) > 0.03) done = false;
         left += Math.Abs(d);
@@ -872,6 +1049,7 @@ void Setup()
         g = up.CubeGrid;
     }
     foot = g;
+    handCam = false;
     if (joints.Count < 3) { joints.Clear(); Fail("The arm needs at least 3 joints between its base and the welder"); return; }
 
     // fingers and other parts hanging off the arm belong to it too
@@ -882,6 +1060,7 @@ void Setup()
             if (m.TopGrid != null && armGrids.Contains(m.CubeGrid.EntityId) && armGrids.Add(m.TopGrid.EntityId)) more = true;
     }
 
+    handCam = cam != null && cam.CubeGrid == welders[0].CubeGrid && Vector3D.Dot(cam.WorldMatrix.Forward, Fwd()) > 0.95 && joints[0].R != null;
     var w0 = welders[0];
     double size = w0.CubeGrid.GridSize;
     var cells = w0.Max - w0.Min;
@@ -901,7 +1080,6 @@ void Setup()
         if (joints[i].P != null) len += joints[i].P.MaxLimit - joints[i].P.CurrentPosition;
         reach += len;
     }
-    if (MaxReach > 0) reach = Math.Min(reach, MaxReach);
 }
 
 void Status()
@@ -911,7 +1089,7 @@ void Status()
     else
     {
         sb.Append(frozen ? "Frozen: someone is too close" : waiting != "" ? "Waiting: " + waiting + " is switched off or has no power" : Doing()).Append('\n');
-        sb.Append(joints.Count).Append(" joints, ").Append(reach.ToString("0")).Append(MaxReach > 0 ? " m allowed\n" : " m stretched out\n");
+        sb.Append(joints.Count).Append(" joints").Append(handCam ? ", camera on the hand\n" : "\n");
         sb.Append("Blocks fixed: ").Append(fixedCount).Append('\n');
         if (path.Count > 0) sb.Append("Points left: ").Append(path.Count).Append('\n');
     }
@@ -934,6 +1112,7 @@ string Doing()
         case S.Weld: return "Welding " + JobName();
         case S.Retreat: return "Backing off";
         case S.Pick: return "Planning";
+        case S.Look: return "Looking around";
         default: return looking ? "Looking at you" : "Waiting for work";
     }
 }
