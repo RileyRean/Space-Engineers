@@ -83,4 +83,5 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 - Projections are built from the camera's side, slowly, a few blocks per scan. With the full arm above, the simulator finished only 18 of 20 blocks and touched some new ones.
 - Before each job the script rehearses the move and skips sides it can't reach or where the arm would hit the base or a docked ship. It checks the end poses, not the whole way there. Ships that are not docked are not part of that check.
 - If it can't get home it stops and says so. After a power cut it carries on by itself.
+- After two trips that don't get to a block, the arm leaves that block alone until you run `on` again. To ignore everything beyond a distance, set `MaxReach` at the top of the script, in meters from the first joint.
 - Speeds and distances are at the top of `Script.cs`. If the welder stops too far away, lower `Gap`.

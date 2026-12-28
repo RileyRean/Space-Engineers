@@ -23,6 +23,7 @@ const double WorkSpeed   = 0.8;   // m/s at the hand, close to the work
 const double JointSpeed  = 0.35;  // rad/s, fastest any rotor or hinge may turn
 const double Clearance   = 3.0;   // m kept from the hull while moving between jobs (half on small grid)
 const double Gap         = 0.6;   // m between the welder and a damaged block. Lower it if the arm stops short
+const double MaxReach    = 0;     // m from the first joint. Blocks farther away are ignored. 0 = work it out
 const double Dwell       = 3.0;   // s spent on each scanned point
 const double ScanRange   = 40;    // m, camera range
 const double ScanAngle   = 35;    // deg to each side, camera scan (the game allows 45)
@@ -69,6 +70,7 @@ readonly List<MyDetectedEntityInfo> seen = new List<MyDetectedEntityInfo>();
 readonly HashSet<long> armGrids = new HashSet<long>(), scanned = new HashSet<long>(), present = new HashSet<long>();
 readonly Dictionary<long, double> skip = new Dictionary<long, double>();
 readonly Dictionary<long, int> tried = new Dictionary<long, int>();   // block -> sides that didn't work, as bits
+readonly Dictionary<long, int> misses = new Dictionary<long, int>();  // block -> trips that didn't get there
 readonly Dictionary<Vector2I, Vector3D> hits = new Dictionary<Vector2I, Vector3D>();
 readonly List<Job> path = new List<Job>();
 readonly StringBuilder sb = new StringBuilder();
@@ -150,7 +152,7 @@ void Command(string a)
     if (a == "toggle") a = auto ? "off" : "on";
     switch (a)
     {
-        case "on": auto = true; skip.Clear(); tried.Clear(); scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
+        case "on": auto = true; skip.Clear(); tried.Clear(); misses.Clear(); scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
         case "off": auto = false; path.Clear(); Leave(); break;
         case "home": path.Clear(); Leave(); break;
         case "stop": auto = false; path.Clear(); job = null; Halt(); Go(S.Stopped); break;
@@ -268,7 +270,7 @@ void Step()
             lastNormal = Vector3D.TransformNormal(n, MatrixD.Transpose(foot.WorldMatrix));
             if (job.Block == 0) { if (inState >= Dwell) Next(); return; }
             var b = job.Grid.GetCubeBlock(job.Cell);
-            if (b == null || !Hurt(b)) { fixedCount++; tried.Remove(job.Block); Go(S.Retreat); return; }
+            if (b == null || !Hurt(b)) { fixedCount++; tried.Remove(job.Block); misses.Remove(job.Block); Go(S.Retreat); return; }
             double have = b.BuildIntegrity - b.CurrentDamage;
             if (have > lastInt + 0.01) { lastInt = have; noGain = 0; }
             else if ((noGain += Dt) > 6) GiveUp("Missing components for ");
@@ -372,7 +374,11 @@ void Check(IMyTerminalBlock t)
     var b = g.GetCubeBlock(t.Position);
     if (b == null || !Hurt(b)) return;
 
-    double dist = Vector3D.Distance(t.GetPosition(), Tip());
+    // two trips for nothing: leave it alone until the next "on". One: everything else goes first
+    int miss;
+    misses.TryGetValue(t.EntityId, out miss);
+    if (miss > 1) return;
+    double dist = Vector3D.Distance(t.GetPosition(), Tip()) + miss * 1000;
     if (best != null && dist >= bestDist) return;
 
     var root = joints[0].B.GetPosition();
@@ -509,7 +515,14 @@ void GiveUp(string why)
     if (job.Block != 0)
     {
         if (state == S.Weld) skip[job.Block] = now + RetryAfter;
-        else BadSide(job);
+        else
+        {
+            BadSide(job);
+            int miss;
+            misses.TryGetValue(job.Block, out miss);
+            misses[job.Block] = miss + 1;
+            if (miss > 0) note = "Skipping " + JobName() + ": the arm can't get there. Run on to try it again";
+        }
     }
     if (state == S.Travel)
     {
@@ -888,6 +901,7 @@ void Setup()
         if (joints[i].P != null) len += joints[i].P.MaxLimit - joints[i].P.CurrentPosition;
         reach += len;
     }
+    if (MaxReach > 0) reach = Math.Min(reach, MaxReach);
 }
 
 void Status()
@@ -897,7 +911,7 @@ void Status()
     else
     {
         sb.Append(frozen ? "Frozen: someone is too close" : waiting != "" ? "Waiting: " + waiting + " is switched off or has no power" : Doing()).Append('\n');
-        sb.Append(joints.Count).Append(" joints, reach ").Append(reach.ToString("0")).Append(" m\n");
+        sb.Append(joints.Count).Append(" joints, ").Append(reach.ToString("0")).Append(MaxReach > 0 ? " m allowed\n" : " m stretched out\n");
         sb.Append("Blocks fixed: ").Append(fixedCount).Append('\n');
         if (path.Count > 0) sb.Append("Points left: ").Append(path.Count).Append('\n');
     }
@@ -927,5 +941,6 @@ string Doing()
 string JobName()
 {
     var b = job != null && job.Block != 0 ? GridTerminalSystem.GetBlockWithId(job.Block) : null;
-    return b != null ? b.CustomName : "a scanned point";
+    if (b == null) return "a scanned point";
+    return b.CustomName + " (" + Vector3D.Distance(b.GetPosition(), joints[0].B.GetPosition()).ToString("0") + " m)";
 }
