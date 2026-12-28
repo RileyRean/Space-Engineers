@@ -39,6 +39,7 @@ const bool   LookAtYou   = true;  // follow a player the [arm] sensor sees, whil
 const double Dt = 1 / 6.0;        // Update10
 const double RotorWeight = 0.04;  // 1 rad of rotor costs as much as 5 m of piston
 const double Damping = 0.02;
+const double Close = 1.0;         // m off that is still worth a try with the welder
 
 enum S { Stopped, Homing, Idle, Scan, Travel, Approach, Weld, Retreat, Nod, Pick, Look }
 
@@ -62,6 +63,8 @@ class Job
     public Vector3I Cell;
     public int Side;                // index into Dirs
     public double Gap;
+    public double Miss;             // how far off the rehearsal ended
+    public bool Loose;              // a close call: go there and see if the welder reaches
 }
 
 readonly List<Joint> joints = new List<Joint>();
@@ -172,7 +175,7 @@ void Command(string a)
     if (a == "toggle") a = auto ? "off" : "on";
     switch (a)
     {
-        case "on": auto = true; skip.Clear(); tried.Clear(); misses.Clear(); looked.Clear(); lookNext = 0; view = 0; scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
+        case "on": auto = true; skip.Clear(); tried.Clear(); misses.Clear(); closest.Clear(); verdict.Clear(); looked.Clear(); lookNext = 0; view = 0; scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
         case "off": auto = false; path.Clear(); Leave(); break;
         case "home": path.Clear(); Leave(); break;
         case "stop": auto = false; path.Clear(); job = null; Halt(); Go(S.Stopped); break;
@@ -199,9 +202,16 @@ int hurt, hurtShown;                // damaged machine blocks found in this pass
 double hurtNear;
 string hurtName = "", hurtShownName = "", sight = "";
 int sawArm, sawFar, sawLow, sawWork;
+bool nearly;                        // the last rehearsal ended close to the block, clear of everything
 string why = "", whyBest = "";      // why the last rehearsal failed, and the closest try for the current block
 double miss, missBest;
 long whyBlock;
+readonly Dictionary<long, Job> closest = new Dictionary<long, Job>();     // block -> the way in that nearly works
+readonly Dictionary<long, int> verdict = new Dictionary<long, int>();     // block -> why it is left alone, index into Verdicts
+static readonly string[] Verdicts = { "to do", "too far away", "below the floor", "closed in by other blocks", "arm can't bend there",
+                                      "arm would hit the base", "didn't get there", "parts missing or welder too short" };
+readonly int[] tally = new int[8], tallyShown = new int[8];
+double hurtShownNear;
 
 // Back off from the work if the hand is at it, otherwise go straight home.
 void Leave()
@@ -256,7 +266,7 @@ void Step()
             }
             if (wantScan) { StartScan(proj != null && proj.IsWorking && proj.RemainingBlocks > 0); return; }
             if (worked && path.Count == 0) { worked = false; Go(S.Nod); return; }
-            cursor = hurt = 0; best = null;
+            cursor = hurt = 0; Array.Clear(tally, 0, tally.Length); best = null;
             checkedAll = false;
             Go(S.Idle);
             return;
@@ -293,13 +303,13 @@ void Step()
             if (err < tol * 2 && aim > 0.95) Go(S.Approach);
             else if (Stalled(err + (1 - aim) * 3))
             {
-                if (err < tol * 2 && aim > (job.Side < 6 ? 0.7 : 0.9)) Go(S.Approach); else GiveUp("Can't reach ");
+                if (job.Loose ? err < Close && aim > 0.4 : err < tol * 2 && aim > (job.Side < 6 ? 0.7 : 0.9)) Go(S.Approach); else GiveUp("Can't reach ");
             }
             return;
 
         case S.Approach:
             err = Drive(p, -n, WorkSpeed);
-            if (err < tol) Go(S.Weld);
+            if (err < tol || Stalled(err) && err < Close) Go(S.Weld);     // close enough to try
             else if (Stalled(err)) GiveUp("Something is in the way of ");
             return;
 
@@ -310,7 +320,7 @@ void Step()
             lastNormal = Vector3D.TransformNormal(n, MatrixD.Transpose(foot.WorldMatrix));
             if (job.Block == 0) { if (inState >= Dwell) Next(); return; }
             var b = job.Grid.GetCubeBlock(job.Cell);
-            if (b == null || !Hurt(b)) { fixedCount++; tried.Remove(job.Block); misses.Remove(job.Block); Go(S.Retreat); return; }
+            if (b == null || !Hurt(b)) { fixedCount++; tried.Remove(job.Block); misses.Remove(job.Block); verdict.Remove(job.Block); Go(S.Retreat); return; }
             double have = b.BuildIntegrity - b.CurrentDamage;
             if (have > lastInt + 0.01) { lastInt = have; noGain = 0; }
             else if ((noGain += Dt) > 6) GiveUp("Missing components for ");
@@ -321,7 +331,7 @@ void Step()
             if (err > tol * 2 && !Stalled(err)) return;
             job = null;
             if (path.Count > 0 || projScan) Next();
-            else if (auto && !wantScan) { cursor = hurt = 0; best = null; checkedAll = false; Go(S.Idle); }
+            else if (auto && !wantScan) { cursor = hurt = 0; Array.Clear(tally, 0, tally.Length); best = null; checkedAll = false; Go(S.Idle); }
             else Go(S.Homing);
             return;
     }
@@ -339,14 +349,18 @@ void Idle()
         cursor = 0;
         hurtShown = hurt;
         hurtShownName = hurtName;
+        hurtShownNear = hurtNear;
         hurt = 0;
+        for (int i = 0; i < tally.Length; i++) { tallyShown[i] = tally[i]; tally[i] = 0; }
         checkedAll = best == null;
         if (best != null)
         {
             var j = best;
             best = null;
-            if (Rehearse(j)) { Begin(j); return; }
+            if (j.Loose || Rehearse(j)) { closest.Remove(j.Block); Begin(j); return; }
             BadSide(j);
+            Job c;
+            if (nearly && (!closest.TryGetValue(j.Block, out c) || miss < c.Miss)) { j.Miss = miss; j.Loose = true; closest[j.Block] = j; }
             if (whyBlock != j.Block || miss < missBest) { whyBlock = j.Block; missBest = miss; whyBest = why; }
             return;
         }
@@ -422,6 +436,9 @@ void Check(IMyTerminalBlock t)
     if (b == null || !Hurt(b)) return;
     double far = Vector3D.Distance(t.GetPosition(), joints[0].B.GetPosition());
     if (hurt++ == 0 || far < hurtNear) { hurtNear = far; hurtName = t.CustomName; }
+    int say;
+    verdict.TryGetValue(t.EntityId, out say);
+    tally[say]++;
     double until;
     if (skip.TryGetValue(t.EntityId, out until) && until > now) return;
 
@@ -464,12 +481,14 @@ void Check(IMyTerminalBlock t)
         score = s;
         found = new Job { Grid = g, Local = local, Normal = new Vector3D(d), Block = t.EntityId, Cell = b.Position, Side = side, Gap = gap };
     }
+    if (found == null && closest.TryGetValue(t.EntityId, out found)) closest.Remove(t.EntityId);
     if (found == null)
     {
         skip[t.EntityId] = now + RetryAfter;
         tried.Remove(t.EntityId);
         var at = t.GetPosition() - root;
         double up = Vector3D.Dot(at, joints[0].B.WorldMatrix.Up);
+        verdict[t.EntityId] = bad != 0 ? (whyBlock == t.EntityId && missBest == 0 ? 5 : 4) : Under(t.GetPosition()) ? 2 : at.Length() > reach ? 1 : 3;
         string where = "Can't reach " + t.CustomName + ", " + Math.Sqrt(Math.Max(0, at.LengthSquared() - up * up)).ToString("0.0") + " m out and " + up.ToString("0.0") + " m up: ";
         if (bad != 0) note = where + (whyBlock == t.EntityId ? whyBest : "no way in");
         else if (note == "") note = where + (Under(t.GetPosition()) ? "below the floor" : at.Length() > reach ? "too far away" : "no free way in for the hand");
@@ -579,7 +598,7 @@ void Next()
     }
     var next = path[path.Count - 1];
     if (visitor != 0 && !Visible(visitor)) { path.Clear(); note = "The object left"; Next(); return; }
-    if (!Rehearse(next))
+    if (!Rehearse(next) && !(next.Loose = nearly && projScan))    // unknown objects: no close calls, the arm would bump into them
     {
         // one per tick, a rehearsal is a lot of math
         path.RemoveAt(path.Count - 1);
@@ -639,13 +658,14 @@ void GiveUp(string why)
     note = why + (b != null ? b.CustomName : "a scanned point");
     if (job.Block != 0)
     {
-        if (state == S.Weld) skip[job.Block] = now + RetryAfter;
+        if (state == S.Weld) { skip[job.Block] = now + RetryAfter; verdict[job.Block] = 7; }
         else
         {
             BadSide(job);
             int miss;
             misses.TryGetValue(job.Block, out miss);
             misses[job.Block] = miss + 1;
+            verdict[job.Block] = 6;
             if (miss > 0) note = "Skipping " + JobName() + ": the arm can't get there. Run on to try it again";
         }
     }
@@ -915,10 +935,18 @@ bool Rehearse(Job t)
     var n = Vector3D.TransformNormal(t.Normal, t.Grid.WorldMatrix);
     var p = Vector3D.Transform(t.Local, t.Grid.WorldMatrix) + n * t.Gap;
     Load();
+    nearly = false;
     double exact = t.Side < 6 ? 0.8 : 0.93;       // a slanted way in is narrow
     for (int i = 0; i < 2; i++)
     {
-        if (!Imagine(i == 0 ? p + n * lift : p, -n, exact)) return false;
+        if (!Imagine(i == 0 ? p + n * lift : p, -n, exact))
+        {
+            // continue to the block itself: maybe only the last bit is missing
+            if (i == 0) { double m0 = miss; string w0 = why; Imagine(p, -n, exact); if (miss > m0) { miss = m0; why = w0; } }
+            nearly = Vector3D.Distance(mTip, p) < Close && Vector3D.Dot(mFwd, -n) > 0.5 && Free(t.Grid);
+            miss = Vector3D.Distance(mTip, p);
+            return false;
+        }
         if (!Free(t.Grid)) { miss = 0; why = "the arm would hit the base"; return false; }
     }
     return true;
@@ -1220,8 +1248,9 @@ void Status()
         }
         sb.Append("Blocks fixed: ").Append(fixedCount).Append('\n');
         sb.Append("Damaged machine blocks: ").Append(hurtShown);
-        if (hurtShown > 0) sb.Append(" (nearest: ").Append(hurtShownName).Append(")");
+        if (hurtShown > 0) sb.Append(" (nearest: ").Append(hurtShownName).Append(", ").Append(hurtShownNear.ToString("0.0")).Append(" m)");
         sb.Append('\n');
+        for (int i = 0; i < tallyShown.Length; i++) if (tallyShown[i] > 0) sb.Append("  ").Append(tallyShown[i]).Append(' ').Append(Verdicts[i]).Append('\n');
         if (sight != "") sb.Append(sight).Append('\n');
         if (path.Count > 0) sb.Append("Points left: ").Append(path.Count).Append('\n');
     }

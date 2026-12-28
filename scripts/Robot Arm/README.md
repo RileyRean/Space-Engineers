@@ -87,5 +87,6 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 - The arm goes at a damaged block straight on if it can, otherwise at a slant over one of its edges. That lets it reach blocks close to its base or under a roof. Under a low roof (2.5 m) the hand sometimes touched the roof in the simulator.
 - Damaged blocks and objects lower than the floor the first joint stands on are ignored. If the arm stands on a pedestal, raise `Below` at the top of the script by the pedestal's height in meters.
 - The status lists every rotor and hinge with its angle and limits, and says why a block can't be reached. `TOO NARROW` means the limits leave less than about 115° of movement: set hinges to -90° and 90°.
+- If the rehearsal ends within a meter of a damaged block, the arm goes there anyway and sees if the welder reaches. The status counts the damaged machine blocks and why each is left alone.
 - After two trips that don't get to a block, the arm leaves that block alone until you run `on` again.
 - Speeds and distances are at the top of `Script.cs`. If the welder stops too far away, lower `Gap`.
