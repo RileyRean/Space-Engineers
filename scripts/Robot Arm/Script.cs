@@ -1,8 +1,8 @@
 /*  ROBOT ARM - a workshop arm that finds damage and welds it by itself
- *  Paste everything into a Programmable Block that sits on the part the arm is bolted to.
+ *  Paste everything into a Programmable Block on the part the arm is bolted to, or next to the welder.
  *
  *  Any mix of rotors, hinges and pistons works. The script follows the joints from the welder
- *  back to this block and works out how to move them, so there is nothing to measure or enter.
+ *  back to the base and works out how to move them, so there is nothing to measure or enter.
  *
  *  Put [arm] in the name of:
  *    welder(s)     the hand (required)
@@ -75,6 +75,7 @@ readonly StringBuilder sb = new StringBuilder();
 static readonly Vector3I[] Dirs = { new Vector3I(1, 0, 0), new Vector3I(-1, 0, 0), new Vector3I(0, 1, 0),
                                     new Vector3I(0, -1, 0), new Vector3I(0, 0, 1), new Vector3I(0, 0, -1) };
 
+IMyCubeGrid foot;                   // the grid the arm is bolted to
 IMyCameraBlock cam;
 IMyProjector proj;
 S state = S.Stopped;
@@ -210,7 +211,7 @@ void Step()
             }
             atHome = true;
             homeTip = ToBase(Tip());
-            homeFwd = Vector3D.TransformNormal(Fwd(), MatrixD.Transpose(Me.CubeGrid.WorldMatrix));
+            homeFwd = Vector3D.TransformNormal(Fwd(), MatrixD.Transpose(foot.WorldMatrix));
             lastNormal = Vector3D.Zero;
             if (job != null) { Go(S.Travel); return; }
             if (wantScan) { StartScan(proj != null && proj.IsWorking && proj.RemainingBlocks > 0); return; }
@@ -264,7 +265,7 @@ void Step()
             Drive(p, -n, WorkSpeed);
             Weld(true);
             worked = true;
-            lastNormal = Vector3D.TransformNormal(n, MatrixD.Transpose(Me.CubeGrid.WorldMatrix));
+            lastNormal = Vector3D.TransformNormal(n, MatrixD.Transpose(foot.WorldMatrix));
             if (job.Block == 0) { if (inState >= Dwell) Next(); return; }
             var b = job.Grid.GetCubeBlock(job.Cell);
             if (b == null || !Hurt(b)) { fixedCount++; tried.Remove(job.Block); Go(S.Retreat); return; }
@@ -320,7 +321,7 @@ void Idle()
             s.DetectedEntities(seen);
             foreach (var e in seen)
             {
-                if (!IsGrid(e) || armGrids.Contains(e.EntityId) || e.EntityId == Me.CubeGrid.EntityId) continue;
+                if (!IsGrid(e) || armGrids.Contains(e.EntityId) || e.EntityId == foot.EntityId) continue;
                 present.Add(e.EntityId);
                 if (!scanned.Contains(e.EntityId) && e.Velocity.Length() < 0.2f) found = e.EntityId;
             }
@@ -377,7 +378,7 @@ void Check(IMyTerminalBlock t)
     var root = joints[0].B.GetPosition();
     int free = (int)Math.Ceiling((lift + tool + gap) / g.GridSize);
     var toArm = Vector3D.Normalize(root - t.GetPosition());
-    var ahead = Vector3D.TransformNormal(homeFwd, Me.CubeGrid.WorldMatrix);
+    var ahead = Vector3D.TransformNormal(homeFwd, foot.WorldMatrix);
     int bad;
     tried.TryGetValue(t.EntityId, out bad);
     double score = -1;
@@ -419,7 +420,7 @@ void Check(IMyTerminalBlock t)
 void Begin(Job j)
 {
     job = j;
-    var n = Vector3D.TransformNormal(Vector3D.TransformNormal(j.Normal, j.Grid.WorldMatrix), MatrixD.Transpose(Me.CubeGrid.WorldMatrix));
+    var n = Vector3D.TransformNormal(Vector3D.TransformNormal(j.Normal, j.Grid.WorldMatrix), MatrixD.Transpose(foot.WorldMatrix));
     Go(!atHome && Vector3D.Dot(n, lastNormal) < 0.7 ? S.Homing : S.Travel);
 }
 
@@ -482,13 +483,16 @@ bool Overgrown(Job j)
 
 bool Visible(long id)
 {
+    bool blind = true;
     foreach (var s in sensors)
     {
+        if (armGrids.Contains(s.CubeGrid.EntityId)) continue;   // looks elsewhere while the arm works
+        blind = false;
         seen.Clear();
         s.DetectedEntities(seen);
         foreach (var e in seen) if (e.EntityId == id) return true;
     }
-    return false;
+    return blind;
 }
 
 void BadSide(Job j)
@@ -541,7 +545,7 @@ void Scan()
         var e = cam.Raycast(ScanRange, pitch, yaw);
         if (e.IsEmpty() || !e.HitPosition.HasValue || !IsGrid(e) || armGrids.Contains(e.EntityId)) continue;
         // a projection grows out of the projector's own grid; otherwise the workshop itself is not a target
-        if (projScan ? e.EntityId != proj.CubeGrid.EntityId : e.EntityId == Me.CubeGrid.EntityId) continue;
+        if (projScan ? e.EntityId != proj.CubeGrid.EntityId : e.EntityId == foot.EntityId) continue;
         var d = e.HitPosition.Value - m.Translation;
         var key = new Vector2I((int)Math.Round(Vector3D.Dot(d, m.Right) / step), (int)Math.Round(Vector3D.Dot(d, m.Up) / step));
         Vector3D old;
@@ -553,7 +557,7 @@ void Scan()
         return;
     }
 
-    var inv = MatrixD.Transpose(Me.CubeGrid.WorldMatrix);
+    var inv = MatrixD.Transpose(foot.WorldMatrix);
     var normal = Vector3D.TransformNormal(m.Backward, inv);
     var root = joints[0].B.GetPosition();
     var keys = new List<Vector2I>(hits.Keys);
@@ -562,7 +566,7 @@ void Scan()
     double off = projScan ? proj.CubeGrid.GridSize + 0.3 : gap * 2;
     foreach (var k in keys)
         if (Vector3D.Distance(hits[k], root) < reach)
-            path.Add(new Job { Grid = Me.CubeGrid, Local = ToBase(hits[k]), Normal = normal, Gap = off });
+            path.Add(new Job { Grid = foot, Local = ToBase(hits[k]), Normal = normal, Gap = off });
     note = "Scan: " + hits.Count + " points seen, " + path.Count + " in reach";
     if (path.Count == 0) { if (projScan) projRetry = now + RetryAfter; projScan = false; }
     job = null;
@@ -578,8 +582,8 @@ Vector3D Tip()
 }
 
 Vector3D Fwd() { return welders[0].WorldMatrix.Forward; }
-Vector3D ToBase(Vector3D world) { return Vector3D.TransformNormal(world - Me.CubeGrid.WorldMatrix.Translation, MatrixD.Transpose(Me.CubeGrid.WorldMatrix)); }
-Vector3D FromBase(Vector3D local) { return Vector3D.Transform(local, Me.CubeGrid.WorldMatrix); }
+Vector3D ToBase(Vector3D world) { return Vector3D.TransformNormal(world - foot.WorldMatrix.Translation, MatrixD.Transpose(foot.WorldMatrix)); }
+Vector3D FromBase(Vector3D local) { return Vector3D.Transform(local, foot.WorldMatrix); }
 
 bool Stalled(double err)
 {
@@ -635,7 +639,7 @@ bool Free(IMyCubeGrid work)
             var p = a + d * k / n;
             if (Vector3D.DistanceSquared(p, root) < 9) continue;   // right at its own foot
             if (work.CubeExists(work.WorldToGridInteger(p))) return false;
-            if (work != Me.CubeGrid && Me.CubeGrid.CubeExists(Me.CubeGrid.WorldToGridInteger(p))) return false;
+            if (work != foot && foot.CubeExists(foot.WorldToGridInteger(p))) return false;
         }
     }
     return true;
@@ -828,9 +832,10 @@ void Setup()
         { Fail("All " + Tag + " welders must sit on the same part and face the same way"); return; }
 
     var g = welders[0].CubeGrid;
-    while (g != Me.CubeGrid)
+    foot = Me.CubeGrid;
+    bool onHand = g == Me.CubeGrid;     // then the arm ends where the joints end
+    while (onHand || g != Me.CubeGrid)
     {
-        armGrids.Add(g.EntityId);
         IMyMechanicalConnectionBlock up = null;
         foreach (var m in mechs)
         {
@@ -838,10 +843,12 @@ void Setup()
             if (up != null) { Fail(up.CustomName + " and " + m.CustomName + " drive the same part. Use one joint per part"); return; }
             up = m;
         }
+        if (up == null && onHand) break;
+        armGrids.Add(g.EntityId);
         if (up == null || armGrids.Contains(up.CubeGrid.EntityId))
         {
             joints.Clear();
-            Fail("Can't follow the joints from the welder to this block. Every rotor, hinge and piston must have its base toward this block, and this block must sit where the arm is bolted on");
+            Fail("Can't follow the joints from the welder to this block. Every rotor, hinge and piston must have its base toward this block, and this block must sit where the arm is bolted on, or right next to the welder");
             return;
         }
         var j = new Joint { R = up as IMyMotorStator, P = up as IMyPistonBase };
@@ -851,7 +858,8 @@ void Setup()
         joints.Insert(0, j);
         g = up.CubeGrid;
     }
-    if (joints.Count < 3) { joints.Clear(); Fail("The arm needs at least 3 joints between this block and the welder"); return; }
+    foot = g;
+    if (joints.Count < 3) { joints.Clear(); Fail("The arm needs at least 3 joints between its base and the welder"); return; }
 
     // fingers and other parts hanging off the arm belong to it too
     for (bool more = true; more;)

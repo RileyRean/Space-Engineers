@@ -2,13 +2,13 @@
 
 A workshop arm in the style of Tony Stark's robots. It finds damage, reaches over, welds it, nods and goes back to its resting pose. While idle it looks at you.
 
-It works with any mix of rotors, hinges and pistons. The script follows the joints from the welder back to the Programmable Block, so there are no lengths or angles to enter.
+It works with any mix of rotors, hinges and pistons. The script follows the joints from the welder back to the base, so there are no lengths or angles to enter.
 
 ## Blocks
 
 | Block | Name | Needed for |
 |---|---|---|
-| Programmable Block | any | Runs the script. Must sit on the grid the arm is bolted to, not on the arm. |
+| Programmable Block | any | Runs the script. Sits on the grid the arm is bolted to, or on the hand next to the welder. On the hand, check that the status shows the right number of joints: it can't notice a joint that is upside down there. |
 | 1 Advanced Rotor, 4 Hinges, 2 Pistons | any | The arm. At least 3 joints, 6 or 7 move best. |
 | 1 Welder (more if they face the same way) | `[arm]` | The hand |
 | Conveyors to a cargo container with components | any | Welding. Without components the arm gives up on a block. |
@@ -79,6 +79,7 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 
 - It keeps the hand off the hull, but does not know where walls, pillars or the ground are. Give it free space.
 - The camera must see the front of the object, and the arm approaches from the camera's side. Mount it above and behind the arm.
+- A camera on the hand scans from the resting pose, so that pose must look at the work.
 - Projections are built from the camera's side, slowly, a few blocks per scan. With the full arm above, the simulator finished only 18 of 20 blocks and touched some new ones.
 - Before each job the script rehearses the move and skips sides it can't reach or where the arm would hit the base or a docked ship. It checks the end poses, not the whole way there. Ships that are not docked are not part of that check.
 - If it can't get home it stops and says so. After a power cut it carries on by itself.
