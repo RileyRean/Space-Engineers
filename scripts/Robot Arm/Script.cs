@@ -29,6 +29,7 @@ const double ScanRange   = 40;    // m, camera range
 const double ScanAngle   = 35;    // deg to each side, camera scan (the game allows 45)
 const int    ScanRays    = 25;    // rays per side, so 25 = 625 rays
 const double LookEvery   = 60;    // s between looks around with a camera on the hand, 0 = only when you run scan
+const double Below       = 0.3;   // m under the foot of the arm where it still works. Raise it if the arm stands on a pedestal
 const double RetryAfter  = 120;   // s before a block that could not be fixed is tried again
 const bool   LookAtYou   = true;  // follow a player the [arm] sensor sees, while idle
 // ------------------------------
@@ -438,7 +439,8 @@ void Check(IMyTerminalBlock t)
         }
         if (!clear) continue;
         var local = side < 6 ? (new Vector3D(b.Position) + line * (own + 0.5)) * g.GridSize : Edge(t, d);
-        if (Vector3D.Distance(Vector3D.Transform(local, g.WorldMatrix), root) > reach) continue;
+        var spot = Vector3D.Transform(local, g.WorldMatrix);
+        if (Vector3D.Distance(spot, root) > reach || Under(spot)) continue;
         score = s;
         found = new Job { Grid = g, Local = local, Normal = new Vector3D(d), Block = t.EntityId, Cell = b.Position, Side = side, Gap = gap };
     }
@@ -451,6 +453,16 @@ void Check(IMyTerminalBlock t)
     }
     best = found;
     bestDist = dist;
+}
+
+// Lower than the floor the arm stands on?
+bool Under(Vector3D p)
+{
+    var b = joints[0].B;
+    var up = Base6Directions.GetIntVector(b.Orientation.Up);
+    var c = b.Max - b.Min;
+    double half = (Math.Abs(c.X * up.X + c.Y * up.Y + c.Z * up.Z) + 1) * b.CubeGrid.GridSize / 2;
+    return Vector3D.Dot(p - b.GetPosition(), b.WorldMatrix.Up) < -half - Below;
 }
 
 // The middle of the block's edge that faces a slanted direction.
@@ -633,7 +645,7 @@ void LookAround()
         var e = cam.Raycast(range, Angle(ray / LookWide, LookHigh, 43), Angle(ray % LookWide, LookWide, 43));
         if (e.IsEmpty() || !e.HitPosition.HasValue || !IsGrid(e) || armGrids.Contains(e.EntityId) || e.EntityId == foot.EntityId) continue;
         around[e.EntityId] = e.Position;
-        if (Vector3D.Distance(e.HitPosition.Value, root) > reach || e.Velocity.Length() > 0.2f || !InView(e.HitPosition.Value)) continue;
+        if (Vector3D.Distance(e.HitPosition.Value, root) > reach || e.Velocity.Length() > 0.2f || Under(e.HitPosition.Value) || !InView(e.HitPosition.Value)) continue;
         var key = e.EntityId + ":" + view;
         Vector3D was;
         if (looked.TryGetValue(key, out was) && Vector3D.Distance(was, e.Position) < 1) continue;
@@ -750,7 +762,7 @@ void Scan()
         if (e.IsEmpty() || !e.HitPosition.HasValue || !IsGrid(e) || armGrids.Contains(e.EntityId)) continue;
         if (target != 0 && (e.EntityId != target || !InView(e.HitPosition.Value))) continue;
         // a projection grows out of the projector's own grid; otherwise the workshop itself is not a target
-        if (projScan ? e.EntityId != proj.CubeGrid.EntityId : e.EntityId == foot.EntityId) continue;
+        if (projScan ? e.EntityId != proj.CubeGrid.EntityId : e.EntityId == foot.EntityId || Under(e.HitPosition.Value)) continue;
         var d = e.HitPosition.Value - m.Translation;
         var key = new Vector2I((int)Math.Round(Vector3D.Dot(d, m.Right) / step), (int)Math.Round(Vector3D.Dot(d, m.Up) / step));
         Vector3D old;

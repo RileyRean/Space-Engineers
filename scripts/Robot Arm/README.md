@@ -85,5 +85,6 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 - Before each job the script rehearses the move and skips sides it can't reach or where the arm would hit the base or a docked ship. It checks the end poses, not the whole way there. Ships that are not docked are not part of that check.
 - If it can't get home it stops and says so. After a power cut it carries on by itself.
 - The arm goes at a damaged block straight on if it can, otherwise at a slant over one of its edges. That lets it reach blocks close to its base or under a roof. Under a low roof (2.5 m) the hand sometimes touched the roof in the simulator.
+- Damaged blocks and objects lower than the floor the first joint stands on are ignored. If the arm stands on a pedestal, raise `Below` at the top of the script by the pedestal's height in meters.
 - After two trips that don't get to a block, the arm leaves that block alone until you run `on` again.
 - Speeds and distances are at the top of `Script.cs`. If the welder stops too far away, lower `Gap`.
