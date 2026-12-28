@@ -84,5 +84,6 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 - Projections are built from the camera's side, slowly, a few blocks per scan. With the full arm above, the simulator finished only 18 of 20 blocks and touched some new ones.
 - Before each job the script rehearses the move and skips sides it can't reach or where the arm would hit the base or a docked ship. It checks the end poses, not the whole way there. Ships that are not docked are not part of that check.
 - If it can't get home it stops and says so. After a power cut it carries on by itself.
+- The arm goes at a damaged block straight on if it can, otherwise at a slant over one of its edges. That lets it reach blocks close to its base or under a roof. Under a low roof (2.5 m) the hand sometimes touched the roof in the simulator.
 - After two trips that don't get to a block, the arm leaves that block alone until you run `on` again.
 - Speeds and distances are at the top of `Script.cs`. If the welder stops too far away, lower `Gap`.

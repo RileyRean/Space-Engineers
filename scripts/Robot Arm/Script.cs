@@ -76,7 +76,11 @@ readonly Dictionary<Vector2I, Vector3D> hits = new Dictionary<Vector2I, Vector3D
 readonly List<Job> path = new List<Job>();
 readonly StringBuilder sb = new StringBuilder();
 static readonly Vector3I[] Dirs = { new Vector3I(1, 0, 0), new Vector3I(-1, 0, 0), new Vector3I(0, 1, 0),
-                                    new Vector3I(0, -1, 0), new Vector3I(0, 0, 1), new Vector3I(0, 0, -1) };
+                                    new Vector3I(0, -1, 0), new Vector3I(0, 0, 1), new Vector3I(0, 0, -1),
+                                    // 6 and up: slanted, over an edge
+                                    new Vector3I(1, 1, 0), new Vector3I(1, -1, 0), new Vector3I(-1, 1, 0), new Vector3I(-1, -1, 0),
+                                    new Vector3I(1, 0, 1), new Vector3I(1, 0, -1), new Vector3I(-1, 0, 1), new Vector3I(-1, 0, -1),
+                                    new Vector3I(0, 1, 1), new Vector3I(0, 1, -1), new Vector3I(0, -1, 1), new Vector3I(0, -1, -1) };
 
 IMyCubeGrid foot;                   // the grid the arm is bolted to
 IMyCameraBlock cam;
@@ -95,7 +99,7 @@ double tiltTo;
 S state = S.Stopped;
 Job job, best;
 bool auto, atHome, looking, projScan, worked, frozen;
-double now, inState, stall, bestErr, lastInt, noGain, reach, tool, gap, lift, tol, step, projRetry;
+double now, inState, stall, bestErr, lastInt, noGain, reach, tool, gap, lift, wide, tol, step, projRetry;
 double bestDist;
 int cursor, ray, projLeft, fixedCount;
 long visitor;
@@ -276,7 +280,7 @@ void Step()
             if (err < tol * 2 && aim > 0.95) Go(S.Approach);
             else if (Stalled(err + (1 - aim) * 3))
             {
-                if (err < tol * 2 && aim > 0.7) Go(S.Approach); else GiveUp("Can't reach ");
+                if (err < tol * 2 && aim > (job.Side < 6 ? 0.7 : 0.9)) Go(S.Approach); else GiveUp("Can't reach ");
             }
             return;
 
@@ -415,16 +419,17 @@ void Check(IMyTerminalBlock t)
     tried.TryGetValue(t.EntityId, out bad);
     double score = -1;
     Job found = null;
-    for (int side = 0; side < 6; side++)
+    for (int side = 0; side < Dirs.Length; side++)
     {
         var d = Dirs[side];
         if ((bad >> side & 1) != 0) continue;
-        var way = Vector3D.TransformNormal(new Vector3D(d), g.WorldMatrix);
-        double s = Vector3D.Dot(toArm, way) * 0.5 - Vector3D.Dot(ahead, way);
+        var line = Vector3D.Normalize(new Vector3D(d));
+        var way = Vector3D.TransformNormal(line, g.WorldMatrix);
+        double s = Vector3D.Dot(toArm, way) * 0.5 - Vector3D.Dot(ahead, way) - (side < 6 ? 0 : 0.6);   // straight on is better
         if (s <= score) continue;
         int own = 0;
-        bool clear = true;
-        for (int k = 1; k <= own + free && clear; k++)
+        bool clear = side < 6 || Slant(t, g, line);
+        for (int k = 1; side < 6 && k <= own + free && clear; k++)
         {
             var c = b.Position + d * k;
             if (!g.CubeExists(c)) continue;
@@ -432,7 +437,7 @@ void Check(IMyTerminalBlock t)
             if (o != null && o.Position == b.Position) own = k; else clear = false;
         }
         if (!clear) continue;
-        var local = (new Vector3D(b.Position) + new Vector3D(d) * (own + 0.5)) * g.GridSize;
+        var local = side < 6 ? (new Vector3D(b.Position) + line * (own + 0.5)) * g.GridSize : Edge(t, d);
         if (Vector3D.Distance(Vector3D.Transform(local, g.WorldMatrix), root) > reach) continue;
         score = s;
         found = new Job { Grid = g, Local = local, Normal = new Vector3D(d), Block = t.EntityId, Cell = b.Position, Side = side, Gap = gap };
@@ -446,6 +451,29 @@ void Check(IMyTerminalBlock t)
     }
     best = found;
     bestDist = dist;
+}
+
+// The middle of the block's edge that faces a slanted direction.
+static Vector3D Edge(IMyCubeBlock b, Vector3I d)
+{
+    return ((new Vector3D(b.Min) + new Vector3D(b.Max)) / 2 + new Vector3D(d) * (new Vector3D(b.Max - b.Min) + 1) / 2) * b.CubeGrid.GridSize;
+}
+
+// Is there room for the whole width of the hand on a slanted way in?
+bool Slant(IMyCubeBlock b, IMyCubeGrid g, Vector3D line)
+{
+    var d = new Vector3I(Math.Sign(line.X), Math.Sign(line.Y), Math.Sign(line.Z));
+    var edge = Edge(b, d);
+    var along = d.X == 0 ? new Vector3D(1, 0, 0) : d.Y == 0 ? new Vector3D(0, 1, 0) : new Vector3D(0, 0, 1);
+    var across = Vector3D.Cross(line, along);
+    for (double s = gap; s <= gap + lift + tool * 2; s += g.GridSize * 0.7)
+        for (int i = -1; i <= 1; i++)
+            for (int j = -1; j <= 1; j++)
+            {
+                var p = (edge + line * s + (across * i + along * j) * wide * 0.5) / g.GridSize;
+                if (g.CubeExists(new Vector3I((int)Math.Round(p.X), (int)Math.Round(p.Y), (int)Math.Round(p.Z)))) return false;
+            }
+    return true;
 }
 
 // Working on another side of something? Go around by the home pose, so the arm doesn't cut through it.
@@ -676,8 +704,9 @@ Vector3D Face(Vector2I k, Vector3D back)
     }
     var best = Vector3D.Zero;
     double most = 0.3;
-    foreach (var d in Dirs)
+    for (int i = 0; i < 6; i++)
     {
+        var d = Dirs[i];
         var w = Vector3D.TransformNormal(new Vector3D(d), targetTurn);
         double s = Vector3D.Dot(w, n);
         if (s < 0.9 || s <= most || Vector3D.Dot(w, back) < 0.05) continue;
@@ -806,7 +835,8 @@ bool Rehearse(Job t)
     var n = Vector3D.TransformNormal(t.Normal, t.Grid.WorldMatrix);
     var p = Vector3D.Transform(t.Local, t.Grid.WorldMatrix) + n * t.Gap;
     Load();
-    return Imagine(p + n * lift, -n) && Free(t.Grid) && Imagine(p, -n) && Free(t.Grid);
+    double exact = t.Side < 6 ? 0.8 : 0.93;       // a slanted way in is narrow
+    return Imagine(p + n * lift, -n, exact) && Free(t.Grid) && Imagine(p, -n, exact) && Free(t.Grid);
 }
 
 // Is the rehearsed pose clear of the grid being worked on and of the base?
@@ -829,7 +859,7 @@ bool Free(IMyCubeGrid work)
     return true;
 }
 
-bool Imagine(Vector3D goal, Vector3D aim)
+bool Imagine(Vector3D goal, Vector3D aim, double exact)
 {
     const double dt = 0.4;
     double least = double.MaxValue;
@@ -838,7 +868,7 @@ bool Imagine(Vector3D goal, Vector3D aim)
         // the game stops a script that does too much in one tick
         if (Runtime.CurrentInstructionCount > Runtime.MaxInstructionCount * 0.7) return false;
         double err = Solve(goal, aim, 10), dot = Vector3D.Dot(mFwd, aim);
-        if (err < tol && dot > 0.8) return true;
+        if (err < tol && dot > exact) return true;
         if (err + (1 - dot) * 3 < least - 0.02) { least = err + (1 - dot) * 3; idle = 0; } else idle++;
         for (int i = 0; i < joints.Count; i++)
         {
@@ -1067,6 +1097,8 @@ void Setup()
     var f = Base6Directions.GetIntVector(w0.Orientation.Forward);
     tool = (Math.Abs(cells.X * f.X + cells.Y * f.Y + cells.Z * f.Z) + 1) * size / 2;
     bool large = size > 1;
+    var flat = (new Vector3D(cells) + 1) * (Vector3D.One - Vector3D.Abs(new Vector3D(f)));
+    wide = Math.Max(flat.X, Math.Max(flat.Y, flat.Z)) * size;
     gap = large ? Gap : Gap * 0.6;
     lift = large ? Clearance : Clearance * 0.5;
     tol = large ? 0.4 : 0.2;
