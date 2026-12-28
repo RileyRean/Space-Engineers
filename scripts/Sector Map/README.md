@@ -1,10 +1,10 @@
 # Sector Map
 
-A script for the programmable block. It draws a map of the star system on an LCD or a cockpit screen and sends the ship along a course. It needs no mods.
+A script for the programmable block. It draws a map on an LCD or a cockpit screen and sends the ship along a course. In space the map shows the planets and your places. In the gravity of a planet it changes by itself to the ground around the ship. It needs no mods.
 
-![The map on a wide LCD](preview.jpg)
+![The space map and the ground map on a wide LCD](preview.jpg)
 
-The picture comes from the lab. The game uses its own font and shapes. The script has not been tried in the game yet.
+The pictures come from the lab. The game uses its own font and shapes. The script runs in the game, but the scan with cameras has not been confirmed there yet.
 
 ## Set up
 
@@ -15,11 +15,44 @@ The picture comes from the lab. The game uses its own font and shapes. The scrip
 
 | Argument | What it does |
 |---|---|
-| `next`, `prev` | Selects the next or previous territory |
-| `down`, `up` | Selects a place in the territory, closest first |
-| `here` | Goes back to the territory you are in |
-| `go` | Sets a course to the selected place or territory |
+| `down`, `up` | Selects a place in the list, closest first |
+| `here` | Selects nothing |
+| `go` | Sets a course to the selected place |
 | `stop` | Ends the course |
+| `in`, `out` | On a planet: shows less or more of the ground, from 100 m to 10 km around the ship |
+| `follow NAME` | On a drone: stays above the ship with this name. `stop` ends it |
+| `view` | On a planet: changes between the ground and the space map |
+
+`next` and `prev` do the same as `down` and `up`.
+
+## The ground
+
+The script needs a cockpit or a Remote Control to notice the gravity of a planet.
+
+A script cannot read the ground of a planet, it has to measure it. It does so in two ways:
+
+- **Below the ship.** This always works, but the map then knows only the ground you have crossed.
+- **With cameras.** Put `[MAP]` into the name of one or more cameras that look down. They scan the ground around the ship.
+
+A camera sees 45 degrees to each side. From 1 km above the ground it reaches about 1 km around the ship, close to the ground much less. It also needs time: in the lab one camera filled 80 % of a map of 1 km around the ship in about 14 minutes, while the ship hovered 1.2 km up. The finer details take much longer. More cameras are faster, and a larger map takes longer.
+
+Dark squares are not known yet. While most of the map is dark, the screen says what is missing: a camera, power, height or only time. The colours go from green (the lowest ground on the map) to white (the highest). The light comes from the upper left. The arrow is the ship and N is the direction of -Y in the world. Heights are counted from the sea level of the planet.
+
+The picture has 100 x 100 dots. The cameras measure 25 x 25 squares first and then 50 x 50 for the details. Between them the script draws a smooth surface. `Dots` at the top of the script changes the picture, not the measurements.
+
+**Landing:** use `in` until the map shows 100 m around the ship. The squares are then 4 m wide. In the lab one camera filled 80 % of this map in 80 seconds from 120 m up. The panel shows the slope below the ship. Trees, rocks and buildings do not show, so look before you touch down.
+
+The ground is saved with the world, about 13,000 squares of 40 m and more, for the last planet only. Compiling the script again keeps it too.
+
+## A drone as a satellite
+
+Ships, bases and drones that run this script send each other the ground they have measured, if they are friendly and their antennas connect them. They pass on what they got from others. A base or a rover without cameras then shows the ground that a drone has scanned.
+
+1. Build a drone with a Remote Control, thrusters in all directions, an antenna, a programmable block with this script and cameras named `[MAP]` that look down.
+2. The ship to follow needs this script and an antenna too. A script cannot follow a player on foot.
+3. Run the drone's block with `follow NAME`, where NAME is the name of the ship's grid or a part of it. Without a name it takes the closest ship.
+
+The drone climbs first, then stays 1500 m above the highest ground it knows (`Watch` at the top of the script). It works only in the gravity of the planet, and hovering costs energy all the time. If the signal is lost, it waits. `in` and `out` on the drone choose how much it scans.
 
 ## Places
 
@@ -39,21 +72,25 @@ quiet
 
 - `planet 60` is a planet with a radius of 60 km.
 - `system none` hides the planets of the Star System. Use it in other worlds.
-- `quiet` stops this ship from telling others where it is.
+- `quiet` stops this ship from telling others where it is and what ground it has measured.
 
 Ships and stations that run this script see each other on the map if they are friendly and their antennas connect them. A signal disappears after about five minutes of silence.
 
 ## Course
 
-`go` needs a Remote Control on the ship and thrusters in all directions. It flies with the speed limit set in the Remote Control. The course ends above a planet, at two of its radii, and 500 m from a station, ship or enemy. A GPS point is flown to exactly. If a planet stands between the ship and the target, the script refuses and names it. Fly around it first.
+`go` needs a Remote Control on the ship and thrusters in all directions. It flies with the speed limit set in the Remote Control.
+
+**In space** the course ends above a planet, at two of its radii, and 500 m from a station, ship or enemy. A GPS point is flown to exactly. If a planet stands between the ship and the target, the script refuses and names it. Fly around it first.
+
+**On a planet** the ship climbs to 300 m above the highest ground that the map knows on the way, follows the curve of the planet and stops 100 m above the place. If parts of the way were never measured, the panel says "Unknown ground ahead!". There may be a mountain that the script does not know.
 
 Watch the flight. The autopilot does not know asteroids well and does not undock the ship. `stop` hands the ship back to you.
 
 ## The map
 
-It looks at the X-Z plane of the world from above, and its centre is the middle of all planets. Distances shrink towards the rim, and marks move aside so that they do not cover each other. Read exact distances from the panel. "Ice +1" stands for two points close together.
+In space it looks at the X-Z plane of the world from above, and its centre is the middle of all planets. The circles show the distance from there. Distances shrink towards the rim, and marks move aside so that they do not cover each other. Read exact distances from the panel. "Ice +1" stands for two points close together.
 
-Names and levels of the territories are at the top of the script. They are labels and do not change the game.
+On a planet the scale is even, the marks stand exactly on their places, and only places on this planet are listed. A selected place outside the map shows on its edge.
 
 ## Develop
 
