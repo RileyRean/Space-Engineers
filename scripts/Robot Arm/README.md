@@ -46,6 +46,10 @@ Floor plans, one per block level:
 
 The arm above, on a large grid, works between about 15 and 45 m from its center. Closer than that it can't fold tightly enough. Keep the ring clear of walls and pillars and leave about 35 m of free height.
 
+### Small grid
+
+A simpler arm without pistons, using 3x3 parts so large components fit through: 3x3 Advanced Rotor, 3x3 Hinge (shoulder), 3 m of conveyor, 3x3 Hinge (elbow), 3 m of conveyor, 3x3 Hinge (wrist), Welder. In the simulator it worked between 7.5 and 15 m from its center.
+
 ## First start
 
 1. Load the script. The arm does not move yet.

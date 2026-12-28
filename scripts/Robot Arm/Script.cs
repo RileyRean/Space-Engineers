@@ -21,7 +21,7 @@ const string StopTag     = "[arm-stop]";
 const double TravelSpeed = 2.5;   // m/s at the hand, moving between jobs
 const double WorkSpeed   = 0.8;   // m/s at the hand, close to the work
 const double JointSpeed  = 0.35;  // rad/s, fastest any rotor or hinge may turn
-const double Clearance   = 3.0;   // m kept from the hull while moving between jobs
+const double Clearance   = 3.0;   // m kept from the hull while moving between jobs (half on small grid)
 const double Gap         = 0.6;   // m between the welder and a damaged block. Lower it if the arm stops short
 const double Dwell       = 3.0;   // s spent on each scanned point
 const double ScanRange   = 40;    // m, camera range
@@ -79,7 +79,7 @@ IMyProjector proj;
 S state = S.Stopped;
 Job job, best;
 bool auto, atHome, looking, projScan, worked, frozen;
-double now, inState, stall, bestErr, lastInt, noGain, reach, tool, gap, tol, step, projRetry;
+double now, inState, stall, bestErr, lastInt, noGain, reach, tool, gap, lift, tol, step, projRetry;
 double bestDist;
 int cursor, ray, projLeft, fixedCount;
 long visitor;
@@ -229,7 +229,7 @@ void Step()
     switch (state)
     {
         case S.Travel:
-            err = Drive(p + n * Clearance, -n, TravelSpeed);
+            err = Drive(p + n * lift, -n, TravelSpeed);
             double aim = Vector3D.Dot(Fwd(), -n);
             if (err < tol * 2 && aim > 0.95) Go(S.Approach);
             else if (Stalled(err + (1 - aim) * 3))
@@ -258,7 +258,7 @@ void Step()
             return;
 
         case S.Retreat:
-            err = Drive(p + n * Clearance, -n, TravelSpeed);
+            err = Drive(p + n * lift, -n, TravelSpeed);
             if (err > tol * 2 && !Stalled(err)) return;
             job = null;
             if (path.Count > 0 || projScan) Next();
@@ -353,7 +353,7 @@ void Check(IMyTerminalBlock t)
     if (best != null && dist >= bestDist) return;
 
     var root = joints[0].B.GetPosition();
-    int free = (int)Math.Ceiling((Clearance + tool + gap) / g.GridSize);
+    int free = (int)Math.Ceiling((lift + tool + gap) / g.GridSize);
     var toArm = Vector3D.Normalize(root - t.GetPosition());
     var ahead = Vector3D.TransformNormal(homeFwd, Me.CubeGrid.WorldMatrix);
     int bad;
@@ -742,6 +742,7 @@ void Setup()
     tool = (Math.Abs(span.X * f.X + span.Y * f.Y + span.Z * f.Z) + 1) * size / 2;
     bool large = size > 1;
     gap = large ? Gap : Gap * 0.6;
+    lift = large ? Clearance : Clearance * 0.5;
     tol = large ? 0.4 : 0.2;
     step = large ? 1.6 : 1.0;
 
