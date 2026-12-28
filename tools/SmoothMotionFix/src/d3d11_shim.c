@@ -5,13 +5,16 @@
  *   overlay    the game creates a second, throwaway device "for the Steam overlay"; it gets its first device back instead
  *   aftermath  GFSDK_Aftermath_DX11_Initialize (NVIDIA's crash reporting library from 2017) answers "failed",
  *              so Aftermath never starts; the game carries on without it
- * Both are on. To turn one off, put this in %APPDATA%\SpaceEngineers\SmoothMotionFix.ini:
+ *   vramReserveMB  the game plans its texture pool from ALL the video memory Windows offers, without a margin, so it
+ *              overflows; it is told there is this much less. 0 = off
+ * To change one, put this in %APPDATA%\SpaceEngineers\SmoothMotionFix.ini:
  *   [fix]
  *   overlay=0
  * In any program other than SpaceEngineers.exe it only passes calls on. */
 #define COBJMACROS
 #include <windows.h>
 #include <d3d11.h>
+#include <dxgi1_4.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include "version.h"
@@ -19,7 +22,8 @@
 static HMODULE g_real;
 static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
 static WCHAR g_log[MAX_PATH];
-static int g_active, g_overlay, g_aftermath;
+static int g_active, g_overlay, g_aftermath, g_reserve;
+static WCHAR g_csv[MAX_PATH];
 /* The device the game created last, the thread it did that on, and when. */
 static ID3D11Device *g_main;
 static DWORD g_tid;
@@ -50,8 +54,12 @@ static BOOL CALLBACK Init(PINIT_ONCE o, void *p, void **c) {
     wsprintfW(ini, L"%s\\SpaceEngineers\\SmoothMotionFix.ini", ad);
     g_overlay = GetPrivateProfileIntW(L"fix", L"overlay", 1, ini) != 0;
     g_aftermath = GetPrivateProfileIntW(L"fix", L"aftermath", 1, ini) != 0;
+    g_reserve = GetPrivateProfileIntW(L"fix", L"vramReserveMB", VRAM_RESERVE_DEFAULT, ini);
+    if (g_reserve < 0) g_reserve = 0;
+    if (g_reserve > 8192) g_reserve = 8192;
+    wsprintfW(g_csv, L"%s\\SpaceEngineers\\SmoothMotionFix.vram.csv", ad);
     g_active = 1;
-    Log(CREATE_ALWAYS, "SmoothMotionFix " FIX_VERSION ", overlay=%d aftermath=%d", g_overlay, g_aftermath);
+    Log(CREATE_ALWAYS, "SmoothMotionFix " FIX_VERSION ", overlay=%d aftermath=%d vramReserveMB=%d", g_overlay, g_aftermath, g_reserve);
     return TRUE;
 }
 static void Ensure(void) { InitOnceExecuteOnce(&g_once, Init, 0, 0); }
@@ -80,6 +88,63 @@ static void SkipAftermath(void) {
     Log(OPEN_ALWAYS, "aftermath: turned off");
 }
 
+/* ---------- video memory ---------- */
+#define MB(x) ((unsigned)((x) >> 20))
+typedef HRESULT (WINAPI *PFN_QVMI)(IDXGIAdapter3 *, UINT, DXGI_MEMORY_SEGMENT_GROUP, DXGI_QUERY_VIDEO_MEMORY_INFO *);
+static PFN_QVMI g_qvmi;
+static IDXGIAdapter3 *volatile g_adapter;
+
+/* Only the game itself is told about less memory, never the driver, Windows or an overlay. */
+static int GameCaller(void *caller) {
+    HMODULE m = 0; char n[MAX_PATH] = "";
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)caller, &m)) return 1; /* .NET code compiled at run time */
+    GetModuleFileNameA(m, n, MAX_PATH);
+    char *s = strrchr(n, '\\'); s = s ? s + 1 : n;
+    return !_strnicmp(s, "SharpDX", 7) || !_strnicmp(s, "VRage", 5) || !_strnicmp(s, "SpaceEngineers", 14);
+}
+static HRESULT WINAPI MyQuery(IDXGIAdapter3 *a, UINT node, DXGI_MEMORY_SEGMENT_GROUP g, DXGI_QUERY_VIDEO_MEMORY_INFO *i) {
+    HRESULT hr = g_qvmi(a, node, g, i);
+    if (SUCCEEDED(hr) && i && g == DXGI_MEMORY_SEGMENT_GROUP_LOCAL && GameCaller(__builtin_return_address(0))) {
+        UINT64 cut = (UINT64)g_reserve << 20, real = i->Budget;
+        /* Never below half of what there is: small cards keep a usable pool. */
+        if (cut > real / 2) cut = real / 2;
+        i->Budget = real - cut;
+        Log(OPEN_ALWAYS, "vram: Windows offers %u MB, the game is told %u MB", MB(real), MB(i->Budget));
+    }
+    return hr;
+}
+/* One line every 30 s: what this process really uses. "shared" is what did not fit and lives in normal RAM. */
+static DWORD CALLBACK VramLog(void *u) {
+    for (;;) {
+        Sleep(VRAM_LOG_MS);
+        IDXGIAdapter3 *a = g_adapter; DXGI_QUERY_VIDEO_MEMORY_INFO l = {0}, s = {0};
+        if (!a || FAILED(g_qvmi(a, 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &l)) || FAILED(g_qvmi(a, 0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &s))) continue;
+        char b[160]; SYSTEMTIME t; DWORD w; GetLocalTime(&t);
+        HANDLE h = CreateFileW(g_csv, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_ALWAYS, 0, 0);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        int n = 0;
+        if (GetFileSize(h, 0) == 0) n = snprintf(b, sizeof b, "time,reserve_mb,used_mb,budget_mb,shared_mb\r\n");
+        n += snprintf(b + n, sizeof b - n, "%04d-%02d-%02d %02d:%02d:%02d,%d,%u,%u,%u\r\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, g_reserve, MB(l.CurrentUsage), MB(l.Budget), MB(s.CurrentUsage));
+        WriteFile(h, b, n, &w, 0); CloseHandle(h);
+    }
+}
+/* Called for every device the game creates; the last one is the one it renders with. */
+static void WatchAdapter(IDXGIAdapter *ad) {
+    IDXGIAdapter3 *a3 = 0; DWORD old;
+    if (FAILED(IDXGIAdapter_QueryInterface(ad, &IID_IDXGIAdapter3, (void **)&a3))) return;
+    if (!g_qvmi) {
+        void **slot = (void **)&a3->lpVtbl->QueryVideoMemoryInfo;
+        g_qvmi = (PFN_QVMI)*slot;
+        if (g_reserve && VirtualProtect(slot, sizeof *slot, PAGE_EXECUTE_READWRITE, &old)) {
+            *slot = (void *)MyQuery;
+            VirtualProtect(slot, sizeof *slot, old, &old);
+        }
+        HANDLE t = CreateThread(0, 0, VramLog, 0, 0, 0);
+        if (t) CloseHandle(t);
+    }
+    g_adapter = a3; /* the reference is kept: the log thread may still be using the one before */
+}
+
 __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(IDXGIAdapter *ad, D3D_DRIVER_TYPE ty, HMODULE sw, UINT fl, const D3D_FEATURE_LEVEL *lv, UINT nl, UINT sdk, ID3D11Device **dev, D3D_FEATURE_LEVEL *out, ID3D11DeviceContext **ctx) {
     void *caller = __builtin_return_address(0);
     Ensure();
@@ -101,7 +166,7 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(IDXGIAdapter *ad, D3D_DRI
         }
     }
     HRESULT hr = real(ad, ty, sw, fl, lv, nl, sdk, dev, out, ctx);
-    if (SUCCEEDED(hr) && ad && dev && *dev) { g_main = *dev; g_tid = GetCurrentThreadId(); g_tick = GetTickCount64(); }
+    if (SUCCEEDED(hr) && ad && dev && *dev) { g_main = *dev; g_tid = GetCurrentThreadId(); g_tick = GetTickCount64(); WatchAdapter(ad); }
     return hr;
 }
 
