@@ -9,7 +9,7 @@ Programmable Block scripts and mods for Space Engineers 1.
 | [Car Controller](scripts/Car%20Controller/) v1.2 | Gearbox, ABS, traction and stability control, cruise, lights, dashboard, hole detection | Simulator only |
 | [Stabilizer](scripts/Stabilizer/) | Holds a ship's attitude with its gyros, including unbalanced ships | Simulator only |
 | [Long Range Cruise](scripts/Long%20Range%20Cruise/) | Flies far on planets for the least energy per kilometer | Simulator only |
-| [Night HUD](scripts/Night%20HUD/) | Shows terrain and obstacles on a transparent LCD in the dark and warns in time to brake | Simulator only |
+| [Night HUD](scripts/Night%20HUD/) | Night vision on transparent LCDs: draws a grid over the terrain, red where you would hit it, and warns in time to brake | Simulator only |
 
 ## Mods
 
