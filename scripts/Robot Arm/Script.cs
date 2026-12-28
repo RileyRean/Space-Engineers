@@ -7,8 +7,8 @@
  *  Put [arm] in the name of:
  *    welder(s)     the hand (required)
  *    camera        scans objects that are not docked, and armor. Next to the welder, facing the same way,
- *                  the arm looks around with it by itself
- *    sensor        starts a scan when a ship parks, and lets the arm look at you
+ *                  the arm looks around with it when you run scan
+ *    sensor        starts a scan when a ship parks
  *    projector     the arm builds what it projects (needs the camera)
  *    LCD panels    status
  *  Put [arm-stop] in the name of a sensor that detects players: the arm freezes while it sees one.
@@ -28,12 +28,12 @@ const double Dwell       = 3.0;   // s spent on each scanned point
 const double ScanRange   = 40;    // m, camera range
 const double ScanAngle   = 35;    // deg to each side, camera scan (the game allows 45)
 const int    ScanRays    = 25;    // rays per side, so 25 = 625 rays
-const double LookEvery   = 20;    // s between looks around with a camera on the hand, 0 = only when you run scan
+readonly double LookEvery = 0;    // s between looks around with a camera on the hand, 0 = only when you run scan
 const double LookAgain   = 300;   // s before something it already went over is done again: the camera can't see damage
 const bool   LookAtBase  = true;  // also go over what stands on the arm's own base
 const double Below       = 0.3;   // m under the foot of the arm where it still works. Raise it if the arm stands on a pedestal
 const double RetryAfter  = 120;   // s before a block that could not be fixed is tried again
-const bool   LookAtYou   = true;  // follow a player the [arm] sensor sees, while idle
+readonly bool LookAtYou  = false; // true = follow a player the [arm] sensor sees, while idle
 // ------------------------------
 
 const double Dt = 1 / 6.0;        // Update10
@@ -177,10 +177,10 @@ void Command(string a)
     if (a == "toggle") a = auto ? "off" : "on";
     switch (a)
     {
-        case "on": auto = true; skip.Clear(); tried.Clear(); misses.Clear(); closest.Clear(); verdict.Clear(); touchNext.Clear(); feelNext = 0; looked.Clear(); lookNext = 0; view = 0; scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
-        case "off": auto = false; path.Clear(); Leave(); break;
-        case "home": path.Clear(); Leave(); break;
-        case "stop": auto = false; path.Clear(); job = null; Halt(); Go(S.Stopped); break;
+        case "on": auto = true; skip.Clear(); tried.Clear(); misses.Clear(); closest.Clear(); verdict.Clear(); touchNext.Clear(); bumps.Clear(); feelNext = 0; looked.Clear(); lookNext = 0; view = 0; round = false; scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
+        case "off": auto = round = false; path.Clear(); Leave(); break;
+        case "home": round = false; path.Clear(); Leave(); break;
+        case "stop": auto = round = false; path.Clear(); job = null; Halt(); Go(S.Stopped); break;
         case "sethome":
             if (state != S.Stopped) { note = "Run stop first, pose the arm by hand, then sethome"; break; }
             foreach (var j in joints) j.Home = j.Pos;
@@ -199,6 +199,7 @@ void Command(string a)
     }
 }
 bool wantScan;
+bool round;                         // a look around that isn't finished yet
 bool checkedAll;                    // went through every block since coming home and found nothing to do
 int hurt, hurtShown;                // damaged machine blocks found in this pass, and in the last whole one
 double hurtNear;
@@ -234,9 +235,13 @@ void Go(S s)
     routeTry = 0;
     routeMoved = false;
     looseUntil = 0;
+    bumped = 0;
+    retrace = retraced = false;
+    trail.Clear();
     bestErr = double.MaxValue;
     lastInt = -1;
     if (s != S.Weld && s != S.Touch) Weld(false);
+    if (s == S.Homing && homeFails == 0) homeSince = now;
     if (s != S.Idle) looking = false;
     else foreach (var j in joints) SetV(j, 0);      // stand still while picking the next block
     if (s == S.Look) ray = -1;
@@ -246,6 +251,7 @@ void Go(S s)
 // ===================== what to do =====================
 void Step()
 {
+    if (state != S.Stopped) Crumb();
     switch (state)
     {
         case S.Stopped: return;
@@ -257,17 +263,18 @@ void Step()
             if (got < 1)
             {
                 if (got == 0) return;
-                if (++homeFails < 3) { Go(S.Homing); note = "Stuck, trying to get free"; return; }
+                if (++homeFails < 2) { Go(S.Homing); note = "Stuck, trying to get free"; return; }
                 homeFails = 0;
                 job = null;
                 path.Clear();
-                auto = wantScan = false;
+                auto = wantScan = round = false;
                 Halt();
                 Go(S.Stopped);
                 note = "Can't get home: something blocks the arm, or a joint is too weak. Clear it, then run home or on";
                 return;
             }
             atHome = true;
+            crumbs.Clear();
             homeFails = 0;
             lastGrid = null;
             if (note == "Stuck, trying to get free") note = "";
@@ -279,6 +286,7 @@ void Step()
             if (wantScan && handCam && !(proj != null && proj.IsWorking && proj.RemainingBlocks > 0))
             {
                 wantScan = false;
+                round = true;
                 Go(S.Look);
                 return;
             }
@@ -389,7 +397,7 @@ void Step()
 
 void Idle()
 {
-    if (!auto) { if (!atHome) Go(S.Homing); else Look(); return; }
+    if (!auto) { if (!atHome) Go(S.Homing); else if (round) Go(S.Look); else Look(); return; }
 
     // 1. damaged blocks on everything this block is connected to, docked ships included
     int end = Math.Min(cursor + 100, blocks.Count);
@@ -445,7 +453,7 @@ void Idle()
         if (found != 0) { scanned.Add(found); visitor = found; StartScan(false); return; }
 
         // 4. take a look around
-        if (handCam && LookEvery > 0 && now > lookNext) { Go(S.Look); return; }
+        if (handCam && (round || LookEvery > 0 && now > lookNext)) { Go(S.Look); return; }
     }
     Look();
 }
@@ -780,6 +788,7 @@ void LookAround()
         sawArm = sawFar = sawLow = sawWork = 0;
         view = 0;
         lookNext = now + LookEvery;
+        round = false;
         Go(S.Homing);
         return;
     }
@@ -1186,14 +1195,24 @@ static bool AtLimit(Joint j, double v)
 
 // ===================== getting around obstacles =====================
 // A route is a list of joint poses. It is tried on the model first, with room for the thickness of the arm:
-// straight there, by the rest pose, or up over everything and down again.
-const int Routes = 4;
+// straight there, by the rest pose, or up over everything and down again. If none works, random variations.
+// When it bumps into something, it backs up the way it came, remembers the pose and tries another way.
+const int Routes = 4, Variations = 14, MaxBumps = 6;
+readonly Random dice = new Random();
+class Bump { public double[] Q; public double Until; }
+readonly List<Bump> bumps = new List<Bump>();
+readonly List<double[]> trail = new List<double[]>();   // the last poses on the way
+readonly List<double[]> crumbs = new List<double[]>();  // the way here from the rest pose. It was free, so it is a way back
+bool retrace, retraced;
+double[] backTo;
+int bumped;
 List<double[]> route;
 int routeTry, routeAt;
 bool routeMoved;
 double looseUntil;                  // pulling the hand back out of whatever it got caught on
 Vector3D looseTo;
 int homeFails;
+double homeSince;
 IMyCubeGrid lastGrid;               // what was worked on last, the way home goes around it
 
 double[] Now() { var q = new double[joints.Count]; for (int i = 0; i < q.Length; i++) q[i] = joints[i].Pos; return q; }
@@ -1201,7 +1220,28 @@ double[] Now() { var q = new double[joints.Count]; for (int i = 0; i < q.Length;
 List<double[]> MakeRoute(int kind, double[] goal)
 {
     var way = new List<double[]>();
-    if (kind > 0)
+    if (kind >= Routes)
+    {
+        // fold somewhere between the rest pose and straight up, turn either way, unfold
+        var q = Now();
+        for (int i = 1; i < q.Length; i++)
+        {
+            var j = joints[i];
+            double v = j.Home + (Up(i) - j.Home) * dice.NextDouble();
+            if (j.R != null) v = Math.Max(j.R.LowerLimitRad, Math.Min(j.R.UpperLimitRad, v + dice.NextDouble() - 0.5));
+            q[i] = v;
+        }
+        way.Add((double[])q.Clone());
+        double d = Diff(joints[0], goal[0], q[0]);
+        if (kind % 2 == 1 && Math.Abs(d) > 0.3 && Endless(joints[0]))
+        {
+            q[0] -= Math.Sign(d) * (Math.PI - Math.Abs(d) / 2);      // half of the long way round
+            way.Add((double[])q.Clone());
+        }
+        q[0] = goal[0];
+        way.Add((double[])q.Clone());
+    }
+    else if (kind > 0)
     {
         // fold (rest pose, or all joints straight = up), turn, unfold
         var q = Now();
@@ -1230,7 +1270,17 @@ double Up(int i) { var j = joints[i]; return j.R != null ? Math.Max(j.R.LowerLim
 static double Diff(Joint j, double to, double from)
 {
     double d = to - from;
-    return j.R != null && j.R.LowerLimitRad < -7 && j.R.UpperLimitRad > 7 ? MathHelper.WrapAngle((float)d) : d;
+    return Endless(j) ? MathHelper.WrapAngle((float)d) : d;
+}
+
+static bool Endless(Joint j) { return j.R != null && j.R.LowerLimitRad < -7 && j.R.UpperLimitRad > 7; }
+
+// How close the modeled arm is to a pose, as the biggest difference of any joint.
+double Off(double[] q)
+{
+    double most = 0;
+    for (int i = 0; i < q.Length; i++) most = Math.Max(most, Math.Abs(Diff(joints[i], q[i], joints[i].Q)) * (joints[i].R != null ? 1 : 0.15));
+    return most;
 }
 
 bool Clear(List<double[]> way, IMyCubeGrid work)
@@ -1242,6 +1292,9 @@ bool Clear(List<double[]> way, IMyCubeGrid work)
     for (int i = 0; i < joints.Count; i++) Turn(i, Diff(joints[i], keep[i], joints[i].Q));
     int end = Bumps(work);
     Load();
+    bumps.RemoveAll(b => now > b.Until);
+    var from = new double[bumps.Count];
+    for (int b = 0; b < from.Length; b++) from[b] = Off(bumps[b].Q);
     foreach (var q in way)
     {
         double most = 0;
@@ -1253,6 +1306,11 @@ bool Clear(List<double[]> way, IMyCubeGrid work)
         {
             for (int i = 0; i < d.Length; i++) if (d[i] != 0) Turn(i, d[i]);
             if (Bumps(work) > Math.Max(start, end)) return false;
+            for (int b = 0; b < from.Length; b++)
+            {
+                double off = Off(bumps[b].Q);
+                if (off < 0.25 && off < from[b] - 0.02) return false;       // it got stuck there before
+            }
             if (Runtime.CurrentInstructionCount > Runtime.MaxInstructionCount * 0.8) return false;
         }
     }
@@ -1291,24 +1349,45 @@ int GoTo(double[] goal, IMyCubeGrid work, bool must)
 {
     if (now < looseUntil)
     {
-        Drive(looseTo, Fwd(), WorkSpeed);
-        return 0;
+        if (backTo == null) { Drive(looseTo, Fwd(), WorkSpeed); return 0; }
+        for (int i = 0; i < joints.Count; i++) joints[i].Goal = backTo[i];
+        if (DriveTo() > 0) return 0;
+        looseUntil = 0;
     }
+    int last = Routes + Variations;
     if (route == null)
     {
         foreach (var j in joints) SetV(j, 0);
-        if (routeTry > Routes || routeTry == Routes && !must) return -1;
-        var way = MakeRoute(routeTry == Routes ? 0 : routeTry, goal);
-        if (routeTry < Routes && !Clear(way, work)) { routeTry++; return 0; }   // one per tick, it is a lot of math
+        retrace = must && !retraced && crumbs.Count > 1 && (bumped > 0 || routeTry >= Routes);
+        if (retrace)
+        {
+            retraced = true;
+            route = new List<double[]>(crumbs);
+            route.Reverse();
+            route.Add(goal);
+            routeAt = 0;
+            stall = 0;
+            bestErr = double.MaxValue;
+            return 0;
+        }
+        // nothing on the model is clear: straight there anyway, if it has to
+        if (routeTry > last || routeTry == last && !must) return -1;
+        var way = MakeRoute(routeTry == last ? 0 : routeTry, goal);
+        if (routeTry < last && !Clear(way, work)) { routeTry++; return 0; }   // one per tick, it is a lot of math
         route = way;
         routeAt = 0;
         stall = 0;
         bestErr = double.MaxValue;
     }
+    if (trail.Count == 0 || Apart(trail[trail.Count - 1]) > 0.08)
+    {
+        trail.Add(Now());
+        if (trail.Count > 30) trail.RemoveAt(0);
+    }
     for (int i = 0; i < joints.Count; i++) joints[i].Goal = route[routeAt][i];
     double left = DriveTo();
     bool lastLeg = routeAt == route.Count - 1;
-    if (left == 0 || !lastLeg && left < 0.2)
+    if (left == 0 || !lastLeg && left < (retrace ? 0.1 : 0.2))
     {
         if (lastLeg) return 1;
         routeAt++;
@@ -1317,15 +1396,37 @@ int GoTo(double[] goal, IMyCubeGrid work, bool must)
         return 0;
     }
     routeMoved = true;
-    // stuck on something the model doesn't know: take the next route from here
-    if (Stalled(left) || stall > 3)
+    // bumped into something the model doesn't know: back up, then another way from there
+    if (Stalled(left) || stall > 2)
     {
+        bumps.Add(new Bump { Q = Now(), Until = now + 300 });
+        if (bumps.Count > 12) bumps.RemoveAt(0);
         route = null;
-        routeTry++;
-        looseUntil = now + 2;
+        routeTry = ++bumped > (homeFails > 0 ? 2 : must ? 4 : MaxBumps) ? last + 1 : routeTry == last ? last + 1 : 0;
+        if (must && now - homeSince > 90) { homeFails = 9; routeTry = last + 1; }     // really trapped
+        looseUntil = now + 2.5;
+        backTo = trail.Count > 3 ? trail[trail.Count - 4] : null;
+        if (backTo != null) trail.RemoveRange(trail.Count - 3, 3);
         looseTo = Tip() - Fwd() * lift * 0.5 + joints[0].B.WorldMatrix.Up * lift * 0.5;
     }
     return 0;
+}
+
+void Crumb()
+{
+    if (crumbs.Count > 0 && Apart(crumbs[crumbs.Count - 1]) < 0.25) return;
+    // been here before: cut out the detour
+    for (int i = 0; i < crumbs.Count - 1; i++)
+        if (Apart(crumbs[i]) < 0.15) { crumbs.RemoveRange(i + 1, crumbs.Count - i - 1); return; }
+    crumbs.Add(Now());
+    if (crumbs.Count > 200) crumbs.RemoveAt(0);
+}
+
+double Apart(double[] q)
+{
+    double sum = 0;
+    for (int i = 0; i < q.Length; i++) sum += Math.Abs(Diff(joints[i], q[i], joints[i].Pos));
+    return sum;
 }
 
 // All joints arrive together, so the hand follows the same smooth path every time.
@@ -1338,7 +1439,7 @@ double DriveTo()
     foreach (var j in joints)
     {
         double d = j.Goal - j.Pos;
-        if (j.R != null && j.R.LowerLimitRad < -7 && j.R.UpperLimitRad > 7) d = MathHelper.WrapAngle((float)d);
+        if (Endless(j)) d = MathHelper.WrapAngle((float)d);
         if (Math.Abs(d) > 0.03) done = false;
         left += Math.Abs(d);
         time = Math.Max(time, Math.Abs(d) / j.Max);

@@ -1,6 +1,6 @@
 # Robot Arm
 
-A workshop arm in the style of Tony Stark's robots. It finds damage, reaches over, welds it, nods and goes back to its resting pose. While idle it looks at you.
+A workshop arm in the style of Tony Stark's robots. It finds damage, reaches over, welds it, nods and goes back to its resting pose. It stays there until there is something to do.
 
 It works with any mix of rotors, hinges and pistons. The script follows the joints from the welder back to the base, so there are no lengths or angles to enter.
 
@@ -13,7 +13,7 @@ It works with any mix of rotors, hinges and pistons. The script follows the join
 | 1 Welder (more if they face the same way) | `[arm]` | The hand |
 | Conveyors to a cargo container with components | any | Welding. Without components the arm gives up on a block. |
 | Camera | `[arm]` | Optional: armor, ships that are not docked, projections |
-| Sensor, detects ships and players | `[arm]` | Optional: scans a ship when it parks, looks at you |
+| Sensor, detects ships and players | `[arm]` | Optional: scans a ship when it parks. Set `LookAtYou` to `true` to have the arm look at you as well |
 | Sensor, detects players | `[arm-stop]` | Recommended: freezes the arm while someone is near. Welders hurt players. |
 | Projector | `[arm]` | Optional: builds the projection. Needs the camera. |
 | LCD panel | `[arm]` | Optional: status |
@@ -64,7 +64,7 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 | `stop` | Freeze right now and switch off |
 | `home` | Go to the resting pose |
 | `sethome` | Save the current pose as the resting pose. Run `stop` first. |
-| `scan` | Scan with the camera and weld what it sees |
+| `scan` | Look around once with the camera, weld what it finds and go home |
 | `reload` | Reread the blocks after rebuilding or a fault |
 
 ## What it can detect
@@ -79,7 +79,7 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 
 - It keeps the hand off the hull, but does not know where walls, pillars or the ground are. Give it free space.
 - The camera must see the front of the object, and the arm approaches from the camera's side. Mount it above and behind the arm.
-- **Looking around:** with the `[arm]` camera next to the welder, facing the same way, the arm turns all the way around every 20 seconds while it has nothing to do (`LookEvery`) and looks for objects within reach. The first joint must be a rotor. It goes over each object it finds, and again after five minutes (`LookAgain`), or sooner if it moves or comes back. That includes what stands on its own base, armor too, but not the floor itself (`LookAtBase`). The camera sees shapes, not damage, so undamaged objects get the same treatment. `scan` starts a round right away.
+- **Looking around:** with the `[arm]` camera next to the welder, facing the same way, `scan` makes the arm turn all the way around once and look for objects within reach. It never does this by itself, unless you set `LookEvery` to the seconds between rounds. The first joint must be a rotor. It goes over each object it finds, and again after five minutes (`LookAgain`), or sooner if it moves or comes back. That includes what stands on its own base, armor too, but not the floor itself (`LookAtBase`). The camera sees shapes, not damage, so undamaged objects get the same treatment.
 - The hand sweeps a full circle at the height of the rest pose, so keep that circle free. In the simulator the small arm covered a test object completely; the large arm found objects but welded only about a third of them.
 - Projections are built from the camera's side, slowly, a few blocks per scan. With the full arm above, the simulator finished only 18 of 20 blocks and touched some new ones.
 - Before each job the script rehearses the move and skips sides it can't reach or where the arm would hit the base or a docked ship. It checks the end poses, not the whole way there. Ships that are not docked are not part of that check.
@@ -91,6 +91,6 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 - While resting, the arm welds whatever is right in front of the welder without moving: damaged machine blocks always, anything else if the camera is on the hand.
 - If a rehearsal only grazes the base, the arm still makes a careful attempt at half speed, so it can touch the base there.
 - Before moving, the arm checks the whole way there against the blocks of its base. If the direct way is blocked it goes by its rest pose, or straightens up, turns above the obstacle and comes down again.
-- Things on another grid (a parked ship, rocks, you) are not known beforehand. If the arm gets stuck on one, it pulls the hand back a little and tries the next way round. It stops itself only when it can't get home three times in a row.
+- Things on another grid (a parked ship, rocks, you) are not known beforehand. If the arm bumps into one, it backs up, remembers the spot for five minutes and tries other ways round: folded differently, lifted differently or turning the other way. If the planned way home fails, it retraces the way it came. Only when it stays trapped for about two minutes does it stop.
 - After two trips that don't get to a block, the arm leaves that block alone until you run `on` again.
 - Speeds and distances are at the top of `Script.cs`. If the welder stops too far away, lower `Gap`.
