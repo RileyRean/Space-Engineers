@@ -28,7 +28,9 @@ const double Dwell       = 3.0;   // s spent on each scanned point
 const double ScanRange   = 40;    // m, camera range
 const double ScanAngle   = 35;    // deg to each side, camera scan (the game allows 45)
 const int    ScanRays    = 25;    // rays per side, so 25 = 625 rays
-const double LookEvery   = 60;    // s between looks around with a camera on the hand, 0 = only when you run scan
+const double LookEvery   = 20;    // s between looks around with a camera on the hand, 0 = only when you run scan
+const double LookAgain   = 300;   // s before something it already went over is done again: the camera can't see damage
+const bool   LookAtBase  = true;  // also go over what stands on the arm's own base
 const double Below       = 0.3;   // m under the foot of the arm where it still works. Raise it if the arm stands on a pedestal
 const double RetryAfter  = 120;   // s before a block that could not be fixed is tried again
 const bool   LookAtYou   = true;  // follow a player the [arm] sensor sees, while idle
@@ -94,6 +96,7 @@ long target;                        // the object being scanned from this view, 
 MatrixD targetTurn;
 double lookNext;
 readonly Dictionary<string, Vector3D> looked = new Dictionary<string, Vector3D>();   // object + view -> where it was
+readonly Dictionary<string, double> lookedAt = new Dictionary<string, double>();      // and when it was done
 readonly Dictionary<long, Vector3D> around = new Dictionary<long, Vector3D>();       // objects seen this round
 Joint tilt;                         // the joint that raises the camera for a look around, and how far
 double tiltTo;
@@ -238,7 +241,7 @@ void Step()
             homeTip = ToBase(Tip());
             homeFwd = Vector3D.TransformNormal(Fwd(), MatrixD.Transpose(foot.WorldMatrix));
             lastNormal = Vector3D.Zero;
-            if (handCam) FindTilt();
+            if (handCam) { FindTilt(); FindDeck(); }
             if (job != null) { Go(S.Travel); return; }
             if (wantScan && handCam && !(proj != null && proj.IsWorking && proj.RemainingBlocks > 0))
             {
@@ -465,13 +468,48 @@ void Check(IMyTerminalBlock t)
 }
 
 // Lower than the floor the arm stands on?
-bool Under(Vector3D p)
+bool Under(Vector3D p) { return Height(p) < -Below; }
+
+// Meters above that floor.
+double Height(Vector3D p)
 {
     var b = joints[0].B;
     var up = Base6Directions.GetIntVector(b.Orientation.Up);
     var c = b.Max - b.Min;
     double half = (Math.Abs(c.X * up.X + c.Y * up.Y + c.Z * up.Z) + 1) * b.CubeGrid.GridSize / 2;
-    return Vector3D.Dot(p - b.GetPosition(), b.WorldMatrix.Up) < -half - Below;
+    return Vector3D.Dot(p - b.GetPosition(), b.WorldMatrix.Up) + half;
+}
+
+// The arm can be sunk into the floor: the usual height of the base a few meters around it, above the arm's foot.
+double deck;
+void FindDeck()
+{
+    var b = joints[0].B;
+    var up = b.WorldMatrix.Up;
+    var bottom = b.GetPosition() - up * Height(b.GetPosition());
+    var tops = new List<double>();
+    double size = foot.GridSize;
+    for (int i = 0; i < 36; i++)
+    {
+        var at = bottom + Vector3D.TransformNormal(b.WorldMatrix.Forward, MatrixD.CreateFromAxisAngle(up, i * Math.PI / 6)) * (3 + i / 12 * 1.5);
+        for (double h = 4; h > -size; h -= size * 0.5)
+        {
+            var cell = foot.WorldToGridInteger(at + up * h);
+            if (!foot.CubeExists(cell)) continue;
+            tops.Add(Height(foot.GridIntegerToWorld(cell)) + size / 2);
+            break;
+        }
+    }
+    tops.Sort();
+    deck = tops.Count == 0 ? 0 : Math.Max(0, tops[tops.Count / 2]);
+}
+
+// Something standing on the arm's own base, and not the floor or what the arm itself is mounted on?
+bool Standing(Vector3D p)
+{
+    var a = p - joints[0].B.GetPosition();
+    var up = joints[0].B.WorldMatrix.Up;
+    return LookAtBase && Height(p) > deck + 0.35 && (a - up * Vector3D.Dot(a, up)).Length() > 2.5;
 }
 
 // The middle of the block's edge that faces a slanted direction.
@@ -609,7 +647,7 @@ void GiveUp(string why)
 
 // ===================== camera scan =====================
 // Keep the rest pose, turn it to eight sides one after the other and tilt the hand to look out and down. Anything that is not the base
-// and stands within reach gets scanned from there and welded, once. It is done again if it moves or comes back.
+// and stands within reach gets scanned from there and welded, once. Again if it moves, comes back, or after LookAgain.
 void LookAround()
 {
     if (view >= views)
@@ -652,13 +690,15 @@ void LookAround()
     {
         stall = 0;
         var e = cam.Raycast(range, Angle(ray / LookWide, LookHigh, 43), Angle(ray % LookWide, LookWide, 43));
-        if (e.IsEmpty() || !e.HitPosition.HasValue || !IsGrid(e) || armGrids.Contains(e.EntityId) || e.EntityId == foot.EntityId) continue;
+        if (e.IsEmpty() || !e.HitPosition.HasValue || !IsGrid(e) || armGrids.Contains(e.EntityId) || e.EntityId == foot.EntityId && !Standing(e.HitPosition.Value)) continue;
         around[e.EntityId] = e.Position;
         if (Vector3D.Distance(e.HitPosition.Value, root) > reach || e.Velocity.Length() > 0.2f || Under(e.HitPosition.Value) || !InView(e.HitPosition.Value)) continue;
         var key = e.EntityId + ":" + view;
         Vector3D was;
-        if (looked.TryGetValue(key, out was) && Vector3D.Distance(was, e.Position) < 1) continue;
+        double when;
+        if (looked.TryGetValue(key, out was) && Vector3D.Distance(was, e.Position) < 1 && lookedAt.TryGetValue(key, out when) && now - when < LookAgain) continue;
         looked[key] = e.Position;
+        lookedAt[key] = now;
         visitor = 0;
         StartScan(false);
         target = e.EntityId;
@@ -771,7 +811,7 @@ void Scan()
         if (e.IsEmpty() || !e.HitPosition.HasValue || !IsGrid(e) || armGrids.Contains(e.EntityId)) continue;
         if (target != 0 && (e.EntityId != target || !InView(e.HitPosition.Value))) continue;
         // a projection grows out of the projector's own grid; otherwise the workshop itself is not a target
-        if (projScan ? e.EntityId != proj.CubeGrid.EntityId : e.EntityId == foot.EntityId || Under(e.HitPosition.Value)) continue;
+        if (projScan ? e.EntityId != proj.CubeGrid.EntityId : e.EntityId == foot.EntityId && (target == 0 || !Standing(e.HitPosition.Value)) || Under(e.HitPosition.Value)) continue;
         var d = e.HitPosition.Value - m.Translation;
         var key = new Vector2I((int)Math.Round(Vector3D.Dot(d, m.Right) / step), (int)Math.Round(Vector3D.Dot(d, m.Up) / step));
         Vector3D old;
@@ -1155,7 +1195,7 @@ void Status()
         {
             if (j.R == null) continue;
             double lo = j.R.LowerLimitRad, hi = j.R.UpperLimitRad;
-            sb.Append(j.B.CustomName).Append(": ").Append(Deg(j.Pos));
+            sb.Append(j.B.CustomName).Append(": ").Append(Deg(MathHelper.WrapAngle((float)j.Pos)));
             if (lo > -7 || hi < 7) sb.Append(" (limits ").Append(Deg(lo)).Append(" to ").Append(Deg(hi)).Append(hi - lo < 2 ? ") TOO NARROW" : ")");
             sb.Append('\n');
         }
