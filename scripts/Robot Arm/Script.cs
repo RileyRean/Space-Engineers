@@ -191,6 +191,9 @@ void Command(string a)
     }
 }
 bool wantScan;
+string why = "", whyBest = "";      // why the last rehearsal failed, and the closest try for the current block
+double miss, missBest;
+long whyBlock;
 
 // Back off from the work if the hand is at it, otherwise go straight home.
 void Leave()
@@ -329,7 +332,9 @@ void Idle()
         {
             var j = best;
             best = null;
-            if (Rehearse(j)) Begin(j); else BadSide(j);
+            if (Rehearse(j)) { Begin(j); return; }
+            BadSide(j);
+            if (whyBlock != j.Block || miss < missBest) { whyBlock = j.Block; missBest = miss; whyBest = why; }
             return;
         }
         if (!atHome) { Go(S.Homing); return; }
@@ -448,7 +453,11 @@ void Check(IMyTerminalBlock t)
     {
         skip[t.EntityId] = now + RetryAfter;
         tried.Remove(t.EntityId);
-        if (bad != 0) note = "Can't reach " + t.CustomName + (Vector3D.Distance(t.GetPosition(), root) < reach * 0.45 ? ": too close to the arm" : " from any free side");
+        var at = t.GetPosition() - root;
+        double up = Vector3D.Dot(at, joints[0].B.WorldMatrix.Up);
+        string where = "Can't reach " + t.CustomName + ", " + Math.Sqrt(Math.Max(0, at.LengthSquared() - up * up)).ToString("0.0") + " m out and " + up.ToString("0.0") + " m up: ";
+        if (bad != 0) note = where + (whyBlock == t.EntityId ? whyBest : "no way in");
+        else if (note == "") note = where + (Under(t.GetPosition()) ? "below the floor" : at.Length() > reach ? "too far away" : "no free way in for the hand");
         return;
     }
     best = found;
@@ -848,7 +857,12 @@ bool Rehearse(Job t)
     var p = Vector3D.Transform(t.Local, t.Grid.WorldMatrix) + n * t.Gap;
     Load();
     double exact = t.Side < 6 ? 0.8 : 0.93;       // a slanted way in is narrow
-    return Imagine(p + n * lift, -n, exact) && Free(t.Grid) && Imagine(p, -n, exact) && Free(t.Grid);
+    for (int i = 0; i < 2; i++)
+    {
+        if (!Imagine(i == 0 ? p + n * lift : p, -n, exact)) return false;
+        if (!Free(t.Grid)) { miss = 0; why = "the arm would hit the base"; return false; }
+    }
+    return true;
 }
 
 // Is the rehearsed pose clear of the grid being worked on and of the base?
@@ -878,7 +892,7 @@ bool Imagine(Vector3D goal, Vector3D aim, double exact)
     for (int k = 0, idle = 0; k < 90 && idle < 12; k++)
     {
         // the game stops a script that does too much in one tick
-        if (Runtime.CurrentInstructionCount > Runtime.MaxInstructionCount * 0.7) return false;
+        if (Runtime.CurrentInstructionCount > Runtime.MaxInstructionCount * 0.7) { miss = 99; why = "it took too long to work out"; return false; }
         double err = Solve(goal, aim, 10), dot = Vector3D.Dot(mFwd, aim);
         if (err < tol && dot > exact) return true;
         if (err + (1 - dot) * 3 < least - 0.02) { least = err + (1 - dot) * 3; idle = 0; } else idle++;
@@ -904,6 +918,9 @@ bool Imagine(Vector3D goal, Vector3D aim, double exact)
             mFwd = Vector3D.TransformNormal(mFwd, turn);
         }
     }
+    miss = (goal - mTip).Length();
+    why = miss > tol ? "the hand stops " + miss.ToString("0.0") + " m short" : "the hand can't turn toward it";
+    foreach (var j in joints) if (AtLimit(j, 1) || AtLimit(j, -1)) why += ", " + j.B.CustomName + " at its limit";
     return false;
 }
 
@@ -1134,6 +1151,14 @@ void Status()
     {
         sb.Append(frozen ? "Frozen: someone is too close" : waiting != "" ? "Waiting: " + waiting + " is switched off or has no power" : Doing()).Append('\n');
         sb.Append(joints.Count).Append(" joints").Append(handCam ? ", camera on the hand\n" : "\n");
+        foreach (var j in joints)
+        {
+            if (j.R == null) continue;
+            double lo = j.R.LowerLimitRad, hi = j.R.UpperLimitRad;
+            sb.Append(j.B.CustomName).Append(": ").Append(Deg(j.Pos));
+            if (lo > -7 || hi < 7) sb.Append(" (limits ").Append(Deg(lo)).Append(" to ").Append(Deg(hi)).Append(hi - lo < 2 ? ") TOO NARROW" : ")");
+            sb.Append('\n');
+        }
         sb.Append("Blocks fixed: ").Append(fixedCount).Append('\n');
         if (path.Count > 0) sb.Append("Points left: ").Append(path.Count).Append('\n');
     }
@@ -1142,6 +1167,8 @@ void Status()
     Echo(s);
     foreach (var l in lcds) l.WriteText(s);
 }
+
+static string Deg(double a) { return Math.Abs(a) > 7 ? "none" : MathHelper.ToDegrees(a).ToString("0"); }
 
 string Doing()
 {
