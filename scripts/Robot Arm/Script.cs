@@ -194,6 +194,11 @@ void Command(string a)
     }
 }
 bool wantScan;
+bool checkedAll;                    // went through every block since coming home and found nothing to do
+int hurt, hurtShown;                // damaged machine blocks found in this pass, and in the last whole one
+double hurtNear;
+string hurtName = "", hurtShownName = "", sight = "";
+int sawArm, sawFar, sawLow, sawWork;
 string why = "", whyBest = "";      // why the last rehearsal failed, and the closest try for the current block
 double miss, missBest;
 long whyBlock;
@@ -251,7 +256,8 @@ void Step()
             }
             if (wantScan) { StartScan(proj != null && proj.IsWorking && proj.RemainingBlocks > 0); return; }
             if (worked && path.Count == 0) { worked = false; Go(S.Nod); return; }
-            cursor = 0; best = null;
+            cursor = hurt = 0; best = null;
+            checkedAll = false;
             Go(S.Idle);
             return;
 
@@ -315,7 +321,7 @@ void Step()
             if (err > tol * 2 && !Stalled(err)) return;
             job = null;
             if (path.Count > 0 || projScan) Next();
-            else if (auto && !wantScan) { cursor = 0; best = null; Go(S.Idle); }
+            else if (auto && !wantScan) { cursor = hurt = 0; best = null; checkedAll = false; Go(S.Idle); }
             else Go(S.Homing);
             return;
     }
@@ -331,6 +337,10 @@ void Idle()
     if (cursor >= blocks.Count)
     {
         cursor = 0;
+        hurtShown = hurt;
+        hurtShownName = hurtName;
+        hurt = 0;
+        checkedAll = best == null;
         if (best != null)
         {
             var j = best;
@@ -343,7 +353,7 @@ void Idle()
         if (!atHome) { Go(S.Homing); return; }
         GridTerminalSystem.GetBlocks(blocks);
     }
-    if (!atHome) return;
+    if (!atHome || !checkedAll) return;       // repairs come before looking around
 
     if (cam != null)
     {
@@ -408,10 +418,12 @@ void Check(IMyTerminalBlock t)
 {
     var g = t.CubeGrid;
     if (armGrids.Contains(g.EntityId)) return;
-    double until;
-    if (skip.TryGetValue(t.EntityId, out until) && until > now) return;
     var b = g.GetCubeBlock(t.Position);
     if (b == null || !Hurt(b)) return;
+    double far = Vector3D.Distance(t.GetPosition(), joints[0].B.GetPosition());
+    if (hurt++ == 0 || far < hurtNear) { hurtNear = far; hurtName = t.CustomName; }
+    double until;
+    if (skip.TryGetValue(t.EntityId, out until) && until > now) return;
 
     // two trips for nothing: leave it alone until the next "on". One: everything else goes first
     int miss;
@@ -655,6 +667,9 @@ void LookAround()
         // forget what has left
         foreach (var k in new List<string>(looked.Keys)) if (!around.ContainsKey(long.Parse(k.Split(':')[0]))) looked.Remove(k);
         around.Clear();
+        sight = "Last look: " + (sawWork > 0 ? "saw something to weld" : sawArm > views * LookWide * LookHigh / 2 ? "the arm itself blocks the camera" :
+            sawFar > 0 ? "only things out of reach" : sawLow > 0 ? "only floor and lower things" : "saw nothing");
+        sawArm = sawFar = sawLow = sawWork = 0;
         view = 0;
         lookNext = now + LookEvery;
         Go(S.Homing);
@@ -690,9 +705,13 @@ void LookAround()
     {
         stall = 0;
         var e = cam.Raycast(range, Angle(ray / LookWide, LookHigh, 43), Angle(ray % LookWide, LookWide, 43));
-        if (e.IsEmpty() || !e.HitPosition.HasValue || !IsGrid(e) || armGrids.Contains(e.EntityId) || e.EntityId == foot.EntityId && !Standing(e.HitPosition.Value)) continue;
+        if (e.IsEmpty() || !e.HitPosition.HasValue || !IsGrid(e)) continue;
+        if (armGrids.Contains(e.EntityId)) { sawArm++; continue; }
+        if (Under(e.HitPosition.Value) || e.EntityId == foot.EntityId && !Standing(e.HitPosition.Value)) { sawLow++; continue; }
         around[e.EntityId] = e.Position;
-        if (Vector3D.Distance(e.HitPosition.Value, root) > reach || e.Velocity.Length() > 0.2f || Under(e.HitPosition.Value) || !InView(e.HitPosition.Value)) continue;
+        if (Vector3D.Distance(e.HitPosition.Value, root) > reach) { sawFar++; continue; }
+        sawWork++;
+        if (e.Velocity.Length() > 0.2f || !InView(e.HitPosition.Value)) continue;
         var key = e.EntityId + ":" + view;
         Vector3D was;
         double when;
@@ -1200,6 +1219,10 @@ void Status()
             sb.Append('\n');
         }
         sb.Append("Blocks fixed: ").Append(fixedCount).Append('\n');
+        sb.Append("Damaged machine blocks: ").Append(hurtShown);
+        if (hurtShown > 0) sb.Append(" (nearest: ").Append(hurtShownName).Append(")");
+        sb.Append('\n');
+        if (sight != "") sb.Append(sight).Append('\n');
         if (path.Count > 0) sb.Append("Points left: ").Append(path.Count).Append('\n');
     }
     if (note != "") sb.Append(note).Append('\n');
