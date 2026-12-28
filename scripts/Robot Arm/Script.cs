@@ -200,6 +200,10 @@ void Command(string a)
     }
 }
 bool wantScan;
+double press;                       // m moved in closer because the welder doesn't touch the block yet
+bool gained;                        // it did get better since the hand got here
+int sidesTried;                     // sides of one block welded for nothing
+long sidesOf;
 bool round;                         // a look around that isn't finished yet
 bool checkedAll;                    // went through every block since coming home and found nothing to do
 int hurt, hurtShown;                // damaged machine blocks found in this pass, and in the last whole one
@@ -231,7 +235,8 @@ void Leave()
 void Go(S s)
 {
     state = s;
-    inState = stall = noGain = 0;
+    inState = stall = noGain = press = 0;
+    gained = false;
     route = null;
     routeTry = 0;
     routeMoved = false;
@@ -372,7 +377,13 @@ void Step()
             return;
 
         case S.Weld:
-            Drive(p, -n, WorkSpeed);
+            // the welder must touch the real shape of the block. A chair fills only part of its space:
+            // when nothing happens, move in closer, then a little to each side
+            var u = Vector3D.CalculatePerpendicularVector(n);
+            int turn4 = !gained && noGain > 5 ? (int)((noGain - 5) / 1.5) : -1;
+            var shift = turn4 < 0 ? Vector3D.Zero : (turn4 % 2 == 0 ? u : Vector3D.Cross(n, u)) * (turn4 < 2 ? 1 : -1) * tol * 2;
+            err = Drive(p - n * press + shift, -n, WorkSpeed);
+            if (job.Block != 0 && !gained && noGain > 1.2 && turn4 < 0 && err < tol && press < Deep(job)) press += 0.4 * Dt;
             Weld(true);
             worked = true;
             lastGrid = job.Grid;
@@ -381,8 +392,28 @@ void Step()
             var b = job.Grid.GetCubeBlock(job.Cell);
             if (b == null || !Hurt(b)) { fixedCount++; tried.Remove(job.Block); misses.Remove(job.Block); verdict.Remove(job.Block); Go(S.Retreat); return; }
             double have = b.BuildIntegrity - b.CurrentDamage;
-            if (have > lastInt + 0.01) { lastInt = have; noGain = 0; }
-            else if ((noGain += Dt) > 6) GiveUp("Missing components for ");
+            if (have > lastInt + 0.01)
+            {
+                if (lastInt >= 0) { gained = true; sidesOf = 0; job.Gap -= press; p -= n * press; press = 0; job.Local += Vector3D.TransformNormal(shift, MatrixD.Transpose(job.Grid.WorldMatrix)); }
+                lastInt = have;
+                noGain = 0;
+            }
+            else if ((noGain += Dt) > (gained ? 6 : 11))
+            {
+                if (sidesOf != job.Block) { sidesOf = job.Block; sidesTried = 0; }
+                if (!gained && ++sidesTried < 2)
+                {
+                    BadSide(job);                 // from another side
+                    note = "No luck with " + JobName() + " from here, trying another side";
+                    Go(S.Retreat);
+                }
+                else
+                {
+                    sidesOf = 0;
+                    if (!gained) tried.Remove(job.Block);
+                    GiveUp(gained ? "Missing components for " : "Missing components or no contact: ");
+                }
+            }
             return;
 
         case S.Retreat:
@@ -781,6 +812,16 @@ void BadSide(Job j)
     int bad;
     tried.TryGetValue(j.Block, out bad);
     tried[j.Block] = bad | 1 << j.Side;
+}
+
+// How far the hand may move into the space of a block: to its middle.
+double Deep(Job j)
+{
+    var t = GridTerminalSystem.GetBlockWithId(j.Block);
+    if (t == null) return 0;
+    var c = new Vector3D(t.Max - t.Min + 1) * j.Grid.GridSize / 2;
+    var n = Vector3D.Normalize(j.Normal);
+    return Math.Min(1.5, gap + Math.Abs(c.X * n.X) + Math.Abs(c.Y * n.Y) + Math.Abs(c.Z * n.Z));
 }
 
 void GiveUp(string why)
