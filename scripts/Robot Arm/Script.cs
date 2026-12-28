@@ -32,6 +32,7 @@ readonly double LookEvery = 0;    // s between looks around with a camera on the
 const double LookAgain   = 300;   // s before something it already went over is done again: the camera can't see damage
 const bool   LookAtBase  = true;  // also go over what stands on the arm's own base
 const double Below       = 0.3;   // m under the foot of the arm where it still works. Raise it if the arm stands on a pedestal
+readonly bool OnlyFoundation = true; // work only on what stands on the grid the arm is bolted to. Grows with it. false = all around
 const double RetryAfter  = 120;   // s before a block that could not be fixed is tried again
 readonly bool LookAtYou  = false; // true = follow a player the [arm] sensor sees, while idle
 // ------------------------------
@@ -216,8 +217,8 @@ long whyBlock;
 readonly Dictionary<long, Job> closest = new Dictionary<long, Job>();     // block -> the way in that nearly works
 readonly Dictionary<long, int> verdict = new Dictionary<long, int>();     // block -> why it is left alone, index into Verdicts
 static readonly string[] Verdicts = { "to do", "too far away", "below the floor", "closed in by other blocks", "arm can't bend there",
-                                      "arm would hit the base", "didn't get there", "parts missing or welder too short" };
-readonly int[] tally = new int[8], tallyShown = new int[8];
+                                      "arm would hit the base", "didn't get there", "parts missing or welder too short", "not on the foundation" };
+readonly int[] tally = new int[9], tallyShown = new int[9];
 double hurtShownNear;
 
 // Back off from the work if the hand is at it, otherwise go straight home.
@@ -522,6 +523,7 @@ void Check(IMyTerminalBlock t)
     if (armGrids.Contains(g.EntityId)) return;
     var b = g.GetCubeBlock(t.Position);
     if (b == null || !Hurt(b)) return;
+    if (Outside(t.GetPosition()) && !AtTip(t)) { tally[8]++; return; }
     double far = Vector3D.Distance(t.GetPosition(), joints[0].B.GetPosition());
     if (hurt++ == 0 || far < hurtNear) { hurtNear = far; hurtName = t.CustomName; }
     double wait;
@@ -596,6 +598,39 @@ void Check(IMyTerminalBlock t)
 
 // Lower than the floor the arm stands on?
 bool Under(Vector3D p) { return Height(p) < -Below; }
+
+// Beside the foundation? One that is too small to work on (less than 6 m wide) doesn't count.
+bool Outside(Vector3D p)
+{
+    if (!OnlyFoundation) return false;
+    double size = foot.GridSize;
+    var up = Vector3D.TransformNormal(joints[0].B.WorldMatrix.Up, MatrixD.Transpose(foot.WorldMatrix));
+    var at = Vector3D.Transform(p, MatrixD.Invert(foot.WorldMatrix)) / size;
+    bool beside = false;
+    for (int i = 0; i < 3; i++)
+    {
+        if (Math.Abs(up.GetDim(i)) > 0.7) continue;
+        double lo = new Vector3D(foot.Min).GetDim(i) - 0.5, hi = new Vector3D(foot.Max).GetDim(i) + 0.5;
+        if ((hi - lo) * size < 6) return false;
+        if (at.GetDim(i) < lo - 1 / size || at.GetDim(i) > hi + 1 / size) beside = true;
+    }
+    return beside;
+}
+
+string Area()
+{
+    if (!OnlyFoundation) return "all around";
+    var up = Vector3D.TransformNormal(joints[0].B.WorldMatrix.Up, MatrixD.Transpose(foot.WorldMatrix));
+    string size = "";
+    for (int i = 0; i < 3; i++)
+    {
+        if (Math.Abs(up.GetDim(i)) > 0.7) continue;
+        double wide1 = (new Vector3D(foot.Max - foot.Min).GetDim(i) + 1) * foot.GridSize;
+        if (wide1 < 6) return "all around, the foundation is too small";
+        size += (size == "" ? "" : " x ") + wide1.ToString("0.#");
+    }
+    return size + " m foundation";
+}
 
 // Meters above that floor.
 double Height(Vector3D p)
@@ -827,7 +862,7 @@ void LookAround()
         if (armGrids.Contains(e.EntityId)) { sawArm++; continue; }
         if (Under(e.HitPosition.Value) || e.EntityId == foot.EntityId && !Standing(e.HitPosition.Value)) { sawLow++; continue; }
         around[e.EntityId] = e.Position;
-        if (Vector3D.Distance(e.HitPosition.Value, root) > reach) { sawFar++; continue; }
+        if (Vector3D.Distance(e.HitPosition.Value, root) > reach || Outside(e.HitPosition.Value)) { sawFar++; continue; }
         sawWork++;
         if (e.Velocity.Length() > 0.2f || !InView(e.HitPosition.Value)) continue;
         var key = e.EntityId + ":" + view;
@@ -948,7 +983,7 @@ void Scan()
         if (e.IsEmpty() || !e.HitPosition.HasValue || !IsGrid(e) || armGrids.Contains(e.EntityId)) continue;
         if (target != 0 && (e.EntityId != target || !InView(e.HitPosition.Value))) continue;
         // a projection grows out of the projector's own grid; otherwise the workshop itself is not a target
-        if (projScan ? e.EntityId != proj.CubeGrid.EntityId : e.EntityId == foot.EntityId && (target == 0 || !Standing(e.HitPosition.Value)) || Under(e.HitPosition.Value)) continue;
+        if (projScan ? e.EntityId != proj.CubeGrid.EntityId : e.EntityId == foot.EntityId && (target == 0 || !Standing(e.HitPosition.Value)) || Under(e.HitPosition.Value) || target != 0 && Outside(e.HitPosition.Value)) continue;
         var d = e.HitPosition.Value - m.Translation;
         var key = new Vector2I((int)Math.Round(Vector3D.Dot(d, m.Right) / step), (int)Math.Round(Vector3D.Dot(d, m.Up) / step));
         Vector3D old;
@@ -1593,6 +1628,7 @@ void Status()
             if (lo > -7 || hi < 7) sb.Append(" (limits ").Append(Deg(lo)).Append(" to ").Append(Deg(hi)).Append(hi - lo < 2 ? ") TOO NARROW" : ")");
             sb.Append('\n');
         }
+        sb.Append("Work area: ").Append(Area()).Append('\n');
         sb.Append("Blocks fixed: ").Append(fixedCount).Append('\n');
         sb.Append("Damaged machine blocks: ").Append(hurtShown);
         if (hurtShown > 0) sb.Append(" (nearest: ").Append(hurtShownName).Append(", ").Append(hurtShownNear.ToString("0.0")).Append(" m)");
