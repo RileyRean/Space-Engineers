@@ -33,6 +33,7 @@ const double LookAgain   = 300;   // s before something it already went over is 
 const bool   LookAtBase  = true;  // also go over what stands on the arm's own base
 const double Below       = 0.3;   // m under the foot of the arm where it still works. Raise it if the arm stands on a pedestal
 readonly bool OnlyFoundation = true; // work only on what stands on the grid the arm is bolted to. Grows with it. false = all around
+readonly double ArmorNear = 2.5;  // m around a fixed machine block where the armor is welded too, 0 = only when you run armor
 const double RetryAfter  = 120;   // s before a block that could not be fixed is tried again
 readonly bool LookAtYou  = false; // true = follow a player the [arm] sensor sees, while idle
 // ------------------------------
@@ -67,6 +68,7 @@ class Job
     public double[] Pre;            // joint positions just above the work, from the rehearsal
     public double[] Fin;            // joint positions at the work
     public double Miss;             // how far off the rehearsal ended
+    public long Anchor;             // armor: a machine block on the same grid, gone = the ship left. 0 = something else
     public bool Again;              // second rehearsal, from the ready pose
     public bool Loose;              // a close call: go there and see if the welder reaches
 }
@@ -186,10 +188,10 @@ void Command(string a)
     if (a == "toggle") a = auto ? "off" : "on";
     switch (a)
     {
-        case "on": auto = true; skip.Clear(); tried.Clear(); misses.Clear(); closest.Clear(); verdict.Clear(); touchNext.Clear(); bumps.Clear(); hunted.Clear(); hunt = huntNext = null; feelNext = 0; looked.Clear(); lookNext = 0; view = 0; round = false; scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
-        case "off": auto = round = false; path.Clear(); Leave(); break;
-        case "home": round = false; path.Clear(); Leave(); break;
-        case "stop": auto = round = false; path.Clear(); job = null; Halt(); Go(S.Stopped); break;
+        case "on": auto = true; NoArmor(); skip.Clear(); tried.Clear(); misses.Clear(); closest.Clear(); verdict.Clear(); touchNext.Clear(); bumps.Clear(); hunted.Clear(); hunt = huntNext = null; feelNext = 0; looked.Clear(); lookNext = 0; view = 0; round = false; scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
+        case "off": auto = round = false; NoArmor(); path.Clear(); Leave(); break;
+        case "home": round = false; NoArmor(); path.Clear(); Leave(); break;
+        case "stop": auto = round = false; NoArmor(); path.Clear(); job = null; Halt(); Go(S.Stopped); break;
         case "sethome":
             if (state != S.Stopped) { note = "Run stop first, pose the arm by hand, then sethome"; break; }
             foreach (var j in joints) j.Home = j.Pos;
@@ -206,9 +208,33 @@ void Command(string a)
             wantScan = true;
             Leave();
             break;
+        case "armor":
+            path.Clear();
+            NoArmor();
+            armorAll = true;
+            Leave();
+            break;
         default: note = "Unknown argument: " + a; break;
     }
 }
+// Armor: scripts can see where it is, but not whether it is damaged. So the arm goes over all of it once.
+class Plate
+{
+    public IMyCubeGrid Grid;
+    public long Anchor;
+    public Vector3I Cell;
+    public int Bad;                 // sides that can't be used, as bits
+}
+readonly List<Plate> plates = new List<Plate>();                         // still to do
+readonly List<IMyTerminalBlock> skins = new List<IMyTerminalBlock>();    // one block of each grid still to be listed
+readonly List<KeyValuePair<long, Vector3D>> mended = new List<KeyValuePair<long, Vector3D>>();     // grid and place of fixed blocks
+bool armorAll, listing;
+Vector3I skinAt, skinLo, skinHi;
+int plateAt, plateDone, plateLost;
+Plate plateBest;
+Job plateJob;
+double plateScore;
+
 bool wantScan;
 IMyTerminalBlock hunt, huntNext;    // a block without a simple way in, any pose that gets the welder there will do
 int huntTry;
@@ -288,6 +314,7 @@ void Step()
                 job = null;
                 path.Clear();
                 auto = wantScan = round = false;
+                NoArmor();
                 Halt();
                 Go(S.Stopped);
                 note = "Can't get home: something blocks the arm, or a joint is too weak. Clear it, then run home or on";
@@ -333,7 +360,7 @@ void Step()
             foreach (var j in joints) SetV(j, 0);
             Weld(true);
             var tb = touching != null ? touching.CubeGrid.GetCubeBlock(touching.Position) : null;
-            if (touching != null && (tb == null || !Hurt(tb))) { fixedCount++; Go(S.Homing); return; }
+            if (touching != null && (tb == null || !Hurt(tb))) { fixedCount++; if (tb != null) mended.Add(new KeyValuePair<long, Vector3D>(touching.CubeGrid.EntityId, new Vector3D(tb.Position) * touching.CubeGrid.GridSize)); Go(S.Homing); return; }
             if (tb == null) { if (inState > 4) Go(S.Homing); return; }
             double now1 = tb.BuildIntegrity - tb.CurrentDamage;
             if (now1 > lastInt + 0.01) { lastInt = now1; noGain = 0; }
@@ -348,7 +375,7 @@ void Step()
     }
 
     // Travel, Approach, Weld, Retreat all work on the current job
-    if (job == null || (job.Block != 0 && GridTerminalSystem.GetBlockWithId(job.Block) == null))
+    if (job == null || (job.Block != 0 && GridTerminalSystem.GetBlockWithId(job.Block) == null) || (job.Anchor != 0 && GridTerminalSystem.GetBlockWithId(job.Anchor) == null))
     {
         job = null;
         Go(S.Homing);
@@ -360,7 +387,7 @@ void Step()
     switch (state)
     {
         case S.Travel:
-            if (job.Block != 0 && job.Pre != null)
+            if ((job.Block != 0 || job.Anchor != 0) && job.Pre != null)
             {
                 int there = GoTo(job.Pre, job.Grid, false);
                 if (there == 1) Go(S.Approach);
@@ -413,9 +440,16 @@ void Step()
             worked = true;
             lastGrid = job.Grid;
             lastNormal = Vector3D.TransformNormal(n, MatrixD.Transpose(foot.WorldMatrix));
-            if (job.Block == 0) { if (inState >= Dwell) Next(); return; }
+            if (job.Block == 0)
+            {
+                if (inState < (job.Anchor != 0 ? Dwell * 1.5 : Dwell)) return;
+                if (job.Anchor == 0) { Next(); return; }
+                Covered(job);
+                Slide();
+                return;
+            }
             var b = job.Grid.GetCubeBlock(job.Cell);
-            if (b == null || !Hurt(b)) { fixedCount++; tried.Remove(job.Block); misses.Remove(job.Block); verdict.Remove(job.Block); Go(S.Retreat); return; }
+            if (b == null || !Hurt(b)) { fixedCount++; if (b != null) mended.Add(new KeyValuePair<long, Vector3D>(job.Grid.EntityId, new Vector3D(job.Cell) * job.Grid.GridSize)); tried.Remove(job.Block); misses.Remove(job.Block); verdict.Remove(job.Block); Go(S.Retreat); return; }
             double have = b.BuildIntegrity - b.CurrentDamage;
             if (have > lastInt + 0.01)
             {
@@ -451,7 +485,7 @@ void Step()
             if (err > tol * 2 && !Stalled(err)) return;
             job = null;
             if (path.Count > 0 || projScan) Next();
-            else if (auto && !wantScan) { cursor = hurt = 0; Array.Clear(tally, 0, tally.Length); best = null; checkedAll = false; Go(S.Idle); }
+            else if ((auto || armorAll) && !wantScan) { cursor = hurt = 0; Array.Clear(tally, 0, tally.Length); best = null; checkedAll = false; Go(S.Idle); }
             else Go(S.Homing);
             return;
     }
@@ -459,12 +493,13 @@ void Step()
 
 void Idle()
 {
-    if (!auto) { if (!atHome) Go(S.Homing); else if (round) Go(S.Look); else Look(); return; }
+    if (!auto && !armorAll) { if (!atHome) Go(S.Homing); else if (round) Go(S.Look); else Look(); return; }
 
     if (folded && atHome && readyTry < 40) { FindReady(); return; }
     if (hunt != null) { Hunt(); return; }
 
     // 1. damaged blocks on everything this block is connected to, docked ships included
+    if (!auto) cursor = blocks.Count;
     int end = Math.Min(cursor + 100, blocks.Count);
     for (; cursor < end && state == S.Idle; cursor++) Check(blocks[cursor]);
     if (state != S.Idle) return;
@@ -490,6 +525,7 @@ void Idle()
             return;
         }
         if (huntNext != null) { hunt = huntNext; huntNext = null; huntTry = 0; checkedAll = false; return; }
+        if (Armor()) return;
         if (!atHome) { Go(S.Homing); return; }
         GridTerminalSystem.GetBlocks(blocks);
     }
@@ -851,6 +887,7 @@ bool Visible(long id)
 
 void BadSide(Job j)
 {
+    if (j.Anchor != 0) { BadPlate(j); return; }
     int bad;
     tried.TryGetValue(j.Block, out bad);
     tried[j.Block] = bad | 1 << j.Side;
@@ -974,7 +1011,7 @@ double Deep(Job j)
 void GiveUp(string why)
 {
     var b = job.Block != 0 ? GridTerminalSystem.GetBlockWithId(job.Block) : null;
-    note = why + (b != null ? b.CustomName : "a scanned point");
+    note = why + (b != null ? b.CustomName : job.Anchor != 0 ? "armor" : "a scanned point");
     if (job.Block != 0)
     {
         if (state == S.Weld) { skip[job.Block] = now + RetryAfter; verdict[job.Block] = 7; }
@@ -988,12 +1025,254 @@ void GiveUp(string why)
             if (miss > 0) note = "Skipping " + JobName() + ": the arm can't get there. Run on to try it again";
         }
     }
+    if (job.Anchor != 0) BadSide(job);
     if (state == S.Travel)
     {
+        bool armor = job.Anchor != 0;
         job = null;
-        Next();
+        if (armor) Go(S.Idle); else Next();
     }
     else Go(S.Retreat);
+}
+
+// ===================== armor =====================
+void NoArmor()
+{
+    plates.Clear();
+    skins.Clear();
+    mended.Clear();
+    armorAll = listing = false;
+    plateBest = null;
+    plateJob = null;
+    plateHold = null;
+    plateAt = plateDone = plateLost = 0;
+}
+
+// Next piece of armor work: list what there is, then one place after the other. False = nothing to do.
+bool Armor()
+{
+    // did a ship leave?
+    long last = 0;
+    bool gone = false;
+    if (plateAt == 0)
+        for (int i = plates.Count - 1; i >= 0; i--)
+        {
+            if (plates[i].Anchor != last) { last = plates[i].Anchor; gone = GridTerminalSystem.GetBlockWithId(last) == null; }
+            if (gone) plates.RemoveAt(i);
+        }
+    if (plateJob != null && GridTerminalSystem.GetBlockWithId(plateJob.Anchor) == null) plateJob = null;
+    if (plateJob != null)
+    {
+        var j = plateJob;
+        if (Rehearse(j)) { plateJob = null; job = j; Go(S.Travel); return true; }
+        if (ready != null && !j.Again) { j.Again = true; return true; }
+        plateJob = null;
+        BadPlate(j);
+        return true;
+    }
+    if (plates.Count > 0) { PickPlate(); return true; }
+    if (!listing)
+    {
+        if (plateDone + plateLost > 0)
+        {
+            note = "Armor: went over " + plateDone + " blocks" + (plateLost > 0 ? ", " + plateLost + " can't be reached" : "");
+            plateDone = plateLost = 0;
+        }
+        if (ArmorNear <= 0) mended.Clear();
+        if (!armorAll && mended.Count == 0) return false;
+        listing = true;
+        skins.Clear();
+        GridTerminalSystem.GetBlocks(blocks);
+        var known = new HashSet<long>(armGrids);
+        foreach (var b in blocks)
+        {
+            long id = b.CubeGrid.EntityId;
+            if (known.Contains(id)) continue;
+            known.Add(id);
+            bool wanted = armorAll;
+            foreach (var m in mended) if (m.Key == id) wanted = true;
+            if (wanted) skins.Add(b);
+        }
+        Box();
+        return true;
+    }
+    if (skins.Count == 0) { listing = armorAll = false; mended.Clear(); return plates.Count > 0; }
+    List();
+    return true;
+}
+
+// The part of the next grid that is within reach.
+void Box()
+{
+    if (skins.Count == 0) return;
+    var g = skins[skins.Count - 1].CubeGrid;
+    var c = g.WorldToGridInteger(joints[0].B.GetPosition());
+    var r = new Vector3I((int)Math.Ceiling(reach / g.GridSize));
+    skinLo = skinAt = Vector3I.Max(g.Min, c - r);
+    skinHi = Vector3I.Min(g.Max, c + r);
+}
+
+void List()
+{
+    var b = skins[skins.Count - 1];
+    var g = b.CubeGrid;
+    double size = g.GridSize;
+    int free = (int)Math.Ceiling((lift + tool + gap) / size);
+    var root = joints[0].B.GetPosition();
+    bool done = GridTerminalSystem.GetBlockWithId(b.EntityId) == null || skinLo.X > skinHi.X || skinLo.Y > skinHi.Y || skinLo.Z > skinHi.Z;
+    while (!done && Runtime.CurrentInstructionCount < Runtime.MaxInstructionCount * 0.3)
+    {
+        var c = skinAt;
+        if (++skinAt.X > skinHi.X)
+        {
+            skinAt.X = skinLo.X;
+            if (++skinAt.Y > skinHi.Y) { skinAt.Y = skinLo.Y; if (++skinAt.Z > skinHi.Z) done = true; }
+        }
+        if (!g.CubeExists(c)) continue;
+        int bad = 0;
+        for (int i = 0; i < 6; i++) if (g.CubeExists(c + Dirs[i])) bad |= 1 << i;
+        if (bad == 63 || g.GetCubeBlock(c) != null) continue;          // inside, or a machine block
+        if (!armorAll)
+        {
+            bool near = false;
+            foreach (var m in mended) if (m.Key == g.EntityId && Vector3D.Distance(m.Value, new Vector3D(c) * size) < ArmorNear + size / 2) near = true;
+            if (!near) continue;
+        }
+        var p = g.GridIntegerToWorld(c);
+        if (Vector3D.Distance(p, root) > reach || Under(p) || g == foot && !Standing(p) || g.IsStatic && Outside(p)) continue;
+        for (int i = 0; i < 6; i++)
+            for (int k = 2; k <= free && (bad & 1 << i) == 0; k++) if (g.CubeExists(c + Dirs[i] * k)) bad |= 1 << i;
+        for (int i = 6; i < Dirs.Length; i++) if (!Beside(g, c, i)) bad |= 1 << i;
+        if (bad == NoSide) { plateLost++; continue; }
+        plates.Add(new Plate { Grid = g, Anchor = b.EntityId, Cell = c, Bad = bad });
+    }
+    if (done) { skins.RemoveAt(skins.Count - 1); Box(); }
+}
+
+// The closest place to go on, preferably without turning the hand. Looks at some of them per tick.
+void PickPlate()
+{
+    if (plateBest == null && plateAt == 0) plateScore = double.MaxValue;
+    var tip = Tip();
+    var back = atHome ? -FromBaseDir(homeFwd) : -Fwd();
+    var root = joints[0].B.GetPosition();
+    int end = Math.Min(plates.Count, plateAt + 30);
+    for (; plateAt < end; plateAt++)
+    {
+        var q = plates[plateAt];
+        var p = q.Grid.GridIntegerToWorld(q.Cell);
+        double far = Vector3D.Distance(p, tip);
+        if (far > plateScore + 1) continue;
+        for (int i = 0; i < Dirs.Length; i++)
+        {
+            if ((q.Bad & 1 << i) != 0) continue;
+            var n = Vector3D.Normalize(Vector3D.TransformNormal(new Vector3D(Dirs[i]), q.Grid.WorldMatrix));
+            double score = far + (i < 6 ? 0 : 1) - Vector3D.Dot(n, back) * 2 - Vector3D.Dot(n, Vector3D.Normalize(root - p));
+            if (score >= plateScore) continue;
+            plateScore = score;
+            plateBest = q;
+            plateJob = PlateJob(q, i);
+        }
+    }
+    if (plateAt < plates.Count) { if (plateJob != null) { plateHold = plateJob; plateJob = null; } return; }
+    if (plateJob == null) plateJob = plateHold;
+    plateHold = null;
+    plateBest = null;
+    plateAt = 0;
+}
+Job plateHold;
+static readonly int NoSide = (1 << Dirs.Length) - 1;
+
+// The middle of the open sides of a block that face a slanted way in.
+static Vector3D Open(IMyCubeGrid g, Vector3I c, Vector3I d)
+{
+    var o = Vector3D.Zero;
+    if (d.X != 0 && !g.CubeExists(c + new Vector3I(d.X, 0, 0))) o.X = d.X * 0.5;
+    if (d.Y != 0 && !g.CubeExists(c + new Vector3I(0, d.Y, 0))) o.Y = d.Y * 0.5;
+    if (d.Z != 0 && !g.CubeExists(c + new Vector3I(0, 0, d.Z))) o.Z = d.Z * 0.5;
+    return o;
+}
+
+// Is there room for the hand on a slanted way in to an armor block?
+bool Beside(IMyCubeGrid g, Vector3I c, int side)
+{
+    var d = Dirs[side];
+    var o = Open(g, c, d);
+    if (o == Vector3D.Zero) return false;
+    var line = Vector3D.Normalize(new Vector3D(d));
+    var along = Vector3D.Normalize(Vector3D.CalculatePerpendicularVector(line));
+    if (d.X == 0) along = new Vector3D(1, 0, 0); else if (d.Y == 0) along = new Vector3D(0, 1, 0); else if (d.Z == 0) along = new Vector3D(0, 0, 1);
+    var across = Vector3D.Cross(line, along);
+    double size = g.GridSize;
+    for (double s = gap; s <= gap + lift + tool; s += Math.Max(size, 0.5))
+        for (int i = -1; i <= 1; i++)
+            for (int j = -1; j <= 1; j++)
+            {
+                var p = new Vector3D(c) + o + (line * s + (across * i + along * j) * wide * 0.45) / size;
+                if (g.CubeExists(new Vector3I((int)Math.Round(p.X), (int)Math.Round(p.Y), (int)Math.Round(p.Z)))) return false;
+            }
+    return true;
+}
+
+
+Vector3D FromBaseDir(Vector3D v) { return Vector3D.TransformNormal(v, foot.WorldMatrix); }
+
+Job PlateJob(Plate q, int side)
+{
+    var d = new Vector3D(Dirs[side]);
+    var o = side < 6 ? d * 0.5 : Open(q.Grid, q.Cell, Dirs[side]);
+    d.Normalize();
+    return new Job { Grid = q.Grid, Anchor = q.Anchor, Cell = q.Cell, Side = side, Normal = d, Local = (new Vector3D(q.Cell) + o) * q.Grid.GridSize, Gap = gap };
+}
+
+// This side of the block can't be reached. Far off? Then the ones right next to it can't either.
+void BadPlate(Job j)
+{
+    for (int i = plates.Count - 1; i >= 0; i--)
+    {
+        var q = plates[i];
+        if (q.Grid != j.Grid || (q.Cell - j.Cell).RectangularLength() > (miss > 1 ? 1 : 0)) continue;
+        q.Bad |= 1 << j.Side;
+        if (q.Bad == NoSide) { plates.RemoveAt(i); plateLost++; }
+    }
+}
+
+// The welder reaches the blocks around the one it points at as well.
+void Covered(Job j)
+{
+    double size = j.Grid.GridSize;
+    for (int i = plates.Count - 1; i >= 0; i--)
+        if (plates[i].Grid == j.Grid && Vector3D.Distance(new Vector3D(plates[i].Cell), new Vector3D(j.Cell)) * size < step * 0.8 + 0.01) { plates.RemoveAt(i); plateDone++; }
+}
+
+// Along the same flat surface the hand can go on without backing off.
+void Slide()
+{
+    Plate to = null;
+    int least = int.MaxValue;
+    foreach (var q in plates)
+    {
+        if (q.Grid != job.Grid || (q.Bad & 1 << job.Side) != 0) continue;
+        var d = q.Cell - job.Cell;
+        var a = Dirs[job.Side];
+        if (d.X * a.X != 0 || d.Y * a.Y != 0 || d.Z * a.Z != 0) continue;
+        int far = d.RectangularLength();
+        if (far >= least || far * q.Grid.GridSize > step * 2.5) continue;
+        least = far;
+        to = q;
+    }
+    if (to != null)
+    {
+        var next = PlateJob(to, job.Side);
+        bool clear = true;
+        for (int k = 1; k < 4; k++)
+        {
+            var c = (new Vector3D(job.Cell) * (4 - k) + new Vector3D(to.Cell) * k) / 4 + new Vector3D(Dirs[job.Side]);
+            if (job.Grid.CubeExists(new Vector3I((int)Math.Round(c.X), (int)Math.Round(c.Y), (int)Math.Round(c.Z)))) clear = false;
+        }
+        if (clear && Rehearse(next)) { job = next; Go(S.Approach); return; }
+    }
+    Go(S.Retreat);
 }
 
 // ===================== camera scan =====================
@@ -1800,6 +2079,7 @@ void Setup()
     armGrids.Clear();
     job = best = null;
     path.Clear();
+    NoArmor();
     cursor = 0;
     GridTerminalSystem.GetBlocks(blocks);
     GridTerminalSystem.GetBlocksOfType(welders, b => Has(b, Tag) && b.IsSameConstructAs(Me));
@@ -1908,6 +2188,7 @@ void Status()
         sb.Append('\n');
         for (int i = 0; i < tallyShown.Length; i++) if (tallyShown[i] > 0) sb.Append("  ").Append(tallyShown[i]).Append(' ').Append(Verdicts[i]).Append('\n');
         if (sight != "") sb.Append(sight).Append('\n');
+        if (plates.Count > 0) sb.Append("Armor blocks left: ").Append(plates.Count).Append('\n');
         if (path.Count > 0) sb.Append("Points left: ").Append(path.Count).Append('\n');
     }
     if (note != "") sb.Append(note).Append('\n');
@@ -1940,6 +2221,6 @@ string Doing()
 string JobName()
 {
     var b = job != null && job.Block != 0 ? GridTerminalSystem.GetBlockWithId(job.Block) : null;
-    if (b == null) return "a scanned point";
+    if (b == null) return job != null && job.Anchor != 0 ? "armor" : "a scanned point";
     return b.CustomName + " (" + Vector3D.Distance(b.GetPosition(), joints[0].B.GetPosition()).ToString("0") + " m)";
 }

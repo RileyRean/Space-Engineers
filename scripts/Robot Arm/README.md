@@ -65,6 +65,7 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 | `home` | Go to the resting pose |
 | `sethome` | Save the current pose as the resting pose. Run `stop` first. |
 | `scan` | Look around once with the camera, weld what it finds and go home |
+| `armor` | Go over all armor within reach on the base and on docked ships, then go home. Takes minutes on a bigger ship |
 | `reload` | Reread the blocks after rebuilding or a fault |
 
 ## What it can detect
@@ -72,7 +73,8 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 | Target | How |
 |---|---|
 | Damaged machines, doors, cargo, thrusters and so on, on the base or a ship **docked with a connector** | Exactly, by itself |
-| Armor, and ships that are not docked | Not possible: the game does not show scripts their damage. The camera maps the surface and the arm goes over all of it. |
+| Armor of the base and of docked ships | The game shows scripts where armor is, but not whether it is damaged. After fixing a machine block the arm also goes over the armor within 2.5 m of it (`ArmorNear`). `armor` does all of it. Armor that is gone completely needs a projector. |
+| Ships that are not docked | Not possible: the game does not show scripts their damage. The camera maps the surface and the arm goes over all of it. |
 | Blocks that are gone completely | Only with a projector |
 
 ## Limits
