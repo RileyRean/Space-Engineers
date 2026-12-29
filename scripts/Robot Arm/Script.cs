@@ -67,6 +67,7 @@ class Job
     public double[] Pre;            // joint positions just above the work, from the rehearsal
     public double[] Fin;            // joint positions at the work
     public double Miss;             // how far off the rehearsal ended
+    public bool Again;              // second rehearsal, from the ready pose
     public bool Loose;              // a close call: go there and see if the welder reaches
 }
 
@@ -107,6 +108,7 @@ readonly Dictionary<long, Vector3D> around = new Dictionary<long, Vector3D>();  
 Joint tilt;                         // the joint that raises the camera for a look around, and how far
 double tiltTo;
 double[] lookPose;
+bool lookReady;                     // a folded arm has unfolded for looking around
 S state = S.Stopped;
 Job job, best;
 bool auto, atHome, looking, projScan, worked, frozen;
@@ -114,6 +116,11 @@ double now, inState, stall, bestErr, lastInt, noGain, reach, tool, gap, lift, wi
 double bestDist;
 int cursor, ray, projLeft, fixedCount;
 long visitor;
+// An arm that rests folded up, with the welder away from the floor, works from a ready pose it finds by itself.
+bool folded;
+double[] ready;
+double readyScore;
+int readyTry;
 Vector3D homeTip, homeFwd, lastNormal;  // in this block's grid frame
 string error = "", note = "", waiting = "";   // waiting = a joint without power
 
@@ -186,6 +193,8 @@ void Command(string a)
         case "sethome":
             if (state != S.Stopped) { note = "Run stop first, pose the arm by hand, then sethome"; break; }
             foreach (var j in joints) j.Home = j.Pos;
+            ready = null;
+            readyTry = 0;
             note = "Home pose saved";
             break;
         case "scan":
@@ -255,7 +264,7 @@ void Go(S s)
     if (s == S.Homing && homeFails == 0) homeSince = now;
     if (s != S.Idle) looking = false;
     else foreach (var j in joints) SetV(j, 0);      // stand still while picking the next block
-    if (s == S.Look) ray = -1;
+    if (s == S.Look) { ray = -1; lookReady = false; }
     if (s == S.Homing || s == S.Travel || s == S.Look) atHome = false;
 }
 
@@ -292,7 +301,9 @@ void Step()
             homeTip = ToBase(Tip());
             homeFwd = Vector3D.TransformNormal(Fwd(), MatrixD.Transpose(foot.WorldMatrix));
             lastNormal = Vector3D.Zero;
-            if (handCam) { FindTilt(); FindDeck(); }
+            folded = Vector3D.Dot(Fwd(), joints[0].B.WorldMatrix.Up) > 0.3;
+            if (folded) homeFwd = Vector3D.TransformNormal(-joints[0].B.WorldMatrix.Up, MatrixD.Transpose(foot.WorldMatrix));
+            if (handCam) { if (!folded) FindTilt(); FindDeck(); }
             if (job != null) { Go(S.Travel); return; }
             if (wantScan && handCam && !(proj != null && proj.IsWorking && proj.RemainingBlocks > 0))
             {
@@ -302,7 +313,7 @@ void Step()
                 return;
             }
             if (wantScan) { StartScan(proj != null && proj.IsWorking && proj.RemainingBlocks > 0); return; }
-            if (worked && path.Count == 0) { worked = false; Go(S.Nod); return; }
+            if (worked && path.Count == 0) { worked = false; if (!folded) { Go(S.Nod); return; } }
             cursor = hurt = 0; Array.Clear(tally, 0, tally.Length); best = null;
             checkedAll = false;
             Go(S.Idle);
@@ -450,6 +461,7 @@ void Idle()
 {
     if (!auto) { if (!atHome) Go(S.Homing); else if (round) Go(S.Look); else Look(); return; }
 
+    if (folded && atHome && readyTry < 40) { FindReady(); return; }
     if (hunt != null) { Hunt(); return; }
 
     // 1. damaged blocks on everything this block is connected to, docked ships included
@@ -470,6 +482,7 @@ void Idle()
             var j = best;
             best = null;
             if (j.Loose || Rehearse(j)) { closest.Remove(j.Block); Begin(j); return; }
+            if (ready != null && !j.Again) { j.Again = true; best = j; cursor = blocks.Count; return; }     // once more from the ready pose, next tick
             BadSide(j);
             Job c;
             if (nearly && (!closest.TryGetValue(j.Block, out c) || (miss == 0 ? 5 : miss) < c.Miss)) { j.Miss = miss == 0 ? 5 : miss; j.Loose = true; closest[j.Block] = j; }
@@ -1003,9 +1016,21 @@ void LookAround()
         return;
     }
     var turn = joints[0];
+    if (folded && !lookReady)
+    {
+        if (ready == null) { if (readyTry < 40) FindReady(); else { note = "Can't look around: no room to unfold"; round = false; Go(S.Homing); } return; }
+        int up1 = GoTo(ready, null, false);
+        if (up1 < 0) { note = "Can't look around: no room to unfold"; round = false; Go(S.Homing); }
+        if (up1 < 1) return;
+        lookReady = true;
+        FindTilt();
+        route = null;
+        routeTry = 0;
+        return;
+    }
     if (ray < 0)
     {
-        foreach (var j in joints) j.Goal = j.Home;
+        for (int i = 0; i < joints.Count; i++) joints[i].Goal = folded ? ready[i] : joints[i].Home;
         double a = turn.Home + view * MathHelper.TwoPi / views;
         if (a > turn.R.UpperLimitRad - 0.01) a -= MathHelper.TwoPi;
         if (a < turn.R.LowerLimitRad) { view++; return; }    // it can't turn that far
@@ -1237,12 +1262,57 @@ void Load()
     }
 }
 
+// Puts the model in the ready pose, turned toward a point.
+void Ready(Vector3D to)
+{
+    for (int i = 1; i < joints.Count; i++) Turn(i, Limit(joints[i], ready[i] - joints[i].Q));
+    var j = joints[0];
+    var up = j.Axis;
+    var a = mTip - j.At; a -= up * Vector3D.Dot(a, up);
+    var b = to - j.At; b -= up * Vector3D.Dot(b, up);
+    double turn = Math.Atan2(Vector3D.Dot(Vector3D.Cross(a, b), up), Vector3D.Dot(a, b));
+    if (!Endless(j) && Limit(j, turn) != turn) turn += turn > 0 ? -MathHelper.TwoPi : MathHelper.TwoPi;
+    Turn(0, Limit(j, turn));
+}
+
+// One try per tick: hand a third of the way out, two meters over the floor, looking down and a bit outward, joints far from their limits.
+void FindReady()
+{
+    if (readyTry++ == 0) { ready = null; readyScore = double.MaxValue; }
+    Load();
+    var up = joints[0].B.WorldMatrix.Up;
+    var root = joints[0].At;
+    var side = Tip() - root;
+    side -= up * Vector3D.Dot(side, up);
+    if (side.Length() < 0.3) side = Vector3D.CalculatePerpendicularVector(up);
+    side.Normalize();
+    for (int i = 1; i < joints.Count; i++)
+    {
+        var j = joints[i];
+        double lo = j.R != null ? Math.Max(j.R.LowerLimitRad, -Math.PI) : j.P.MinLimit, hi = j.R != null ? Math.Min(j.R.UpperLimitRad, Math.PI) : j.P.MaxLimit;
+        Turn(i, lo + (hi - lo) * dice.NextDouble() - j.Q);
+    }
+    var bottom = root - up * Height(root);
+    if (!Imagine(bottom + side * reach * 0.33 + up * (deck + 2 + lift * 0.5), Vector3D.Normalize(side * 0.4 - up), 0.8) || Bumps(null) > 0) return;
+    double score = 0;
+    for (int i = 1; i < joints.Count; i++)
+    {
+        var j = joints[i];
+        double lo = j.R != null ? j.R.LowerLimitRad : j.P.MinLimit, hi = j.R != null ? j.R.UpperLimitRad : j.P.MaxLimit;
+        if (hi - lo > 14 || hi - lo < 0.01) continue;
+        double off = (j.Q - (lo + hi) / 2) / (hi - lo) * 2;
+        score += off * off * off * off;
+    }
+    if (score < readyScore) { readyScore = score; ready = ModelPose(); }
+}
+
 // Goes through the whole move without moving anything: can the hand get to the job and to the point above it?
 bool Rehearse(Job t)
 {
     var n = Vector3D.TransformNormal(t.Normal, t.Grid.WorldMatrix);
     var p = Vector3D.Transform(t.Local, t.Grid.WorldMatrix) + n * t.Gap;
     Load();
+    if (ready != null && (atHome || t.Again)) Ready(p);
     nearly = false;
     double exact = t.Side < 6 ? 0.8 : 0.93;       // a slanted way in is narrow
     for (int i = 0; i < 2; i++)
@@ -1272,7 +1342,7 @@ bool Rehearse(Job t)
 // Is the rehearsed pose clear of the grid being worked on and of the base?
 bool Free(IMyCubeGrid work)
 {
-    grazes = 0;
+    grazes = Crossed() * 4;
     var root = joints[0].At;
     for (int i = 1; i < joints.Count; i++)
     {
@@ -1527,10 +1597,38 @@ bool Clear(List<double[]> way, IMyCubeGrid work)
     return true;
 }
 
+// Would parts of the arm run into each other? Parts that are next to each other can't.
+int Crossed()
+{
+    int n = 0;
+    double room = wide * 0.85;
+    int last = joints.Count;                     // part i goes from joint i to joint i + 1, the last one to the tip
+    for (int i = 1; i < last - 1; i++)
+    {
+        var a = joints[i].At;
+        var ab = joints[i + 1].At - a;
+        double between = 0;
+        for (int k = i + 2; k < last; k++)
+        {
+            between += (joints[k].At - joints[k - 1].At).Length();
+            if (between < wide * 1.1) continue;
+            var c = joints[k].At;
+            var cd = (k + 1 < last ? joints[k + 1].At : mTip) - c;
+            for (int q = 0; q <= 4; q++)
+            {
+                var p = c + cd * q / 4;
+                double f = Math.Max(0, Math.Min(1, Vector3D.Dot(p - a, ab) / Math.Max(0.01, ab.LengthSquared())));
+                if (Vector3D.DistanceSquared(p, a + ab * f) < room * room) { n++; break; }
+            }
+        }
+    }
+    return n;
+}
+
 // How many places of the modeled arm are inside the base or the work.
 int Bumps(IMyCubeGrid work)
 {
-    int n = 0;
+    int n = Crossed();
     var root = joints[0].At;
     var side = joints[1].Axis * (wide * 0.45);
     for (int i = 1; i < joints.Count; i++)
