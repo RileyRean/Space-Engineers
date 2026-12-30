@@ -5,3 +5,6 @@
 *.mwm binary
 *.png binary
 *.wav binary
+*.cmd text eol=crlf
+*.sh text eol=lf
+*.dll binary

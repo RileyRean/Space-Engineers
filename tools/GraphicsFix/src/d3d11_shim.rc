@@ -1,0 +1,23 @@
+#include <winver.h>
+#include "version.h"
+1 VERSIONINFO
+FILEVERSION FIX_VERSION_N
+PRODUCTVERSION FIX_VERSION_N
+FILETYPE VFT_DLL
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "ProductName", "GraphicsFix"
+      VALUE "FileDescription", "Space Engineers video memory and Smooth Motion fix"
+      VALUE "FileVersion", FIX_VERSION
+      VALUE "ProductVersion", FIX_VERSION
+      VALUE "OriginalFilename", "d3d11.dll"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

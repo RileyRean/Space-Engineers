@@ -16,6 +16,12 @@ Programmable Block scripts and mods for Space Engineers 1.
 |---|---|---|
 | [HardEconomy](mods/HardEconomy/) | Makes NPC stations charge more and pay less, modded items included, and cuts mission payouts | Simulator only |
 
+## Tools
+
+| Tool | What it does | Status |
+|---|---|---|
+| [GraphicsFix](tools/GraphicsFix/) | Stops video memory overflow (NVIDIA and AMD) and lets the game start with NVIDIA Smooth Motion. Has an installer | Partly tested in game on NVIDIA, AMD simulator only |
+
 **Simulator only** means tested outside the game, not yet confirmed in it. Change it to **Tested in game** once it is.
 
 ## Install
@@ -44,6 +50,7 @@ If something builds on someone else's work, check that its license allows it, ke
 scripts/<Script Name>/Script.cs    the exact file the game loads
 scripts/<Script Name>/README.md    setup and commands
 mods/<ModName>/                    one folder per mod
+tools/<ToolName>/                  programs that run outside the game's mod system
 deploy.ps1                         copies scripts into the game
 ```
 
