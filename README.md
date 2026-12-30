@@ -20,7 +20,7 @@ Programmable Block scripts and mods for Space Engineers 1.
 
 | Tool | What it does | Status |
 |---|---|---|
-| [SmoothMotionFix](tools/SmoothMotionFix/) | Lets the game start with NVIDIA Smooth Motion (2x frame generation) turned on. Has an installer | Test build worked in game, this version not yet confirmed |
+| [GraphicsFix](tools/GraphicsFix/) | Stops video memory overflow (NVIDIA and AMD) and lets the game start with NVIDIA Smooth Motion. Has an installer | Partly tested in game on NVIDIA, AMD simulator only |
 
 **Simulator only** means tested outside the game, not yet confirmed in it. Change it to **Tested in game** once it is.
 

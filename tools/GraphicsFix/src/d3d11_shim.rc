@@ -9,8 +9,8 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "ProductName", "SmoothMotionFix"
-      VALUE "FileDescription", "Space Engineers + NVIDIA Smooth Motion startup fix"
+      VALUE "ProductName", "GraphicsFix"
+      VALUE "FileDescription", "Space Engineers video memory and Smooth Motion fix"
       VALUE "FileVersion", FIX_VERSION
       VALUE "ProductVersion", FIX_VERSION
       VALUE "OriginalFilename", "d3d11.dll"

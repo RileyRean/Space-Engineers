@@ -1,15 +1,20 @@
-/* SmoothMotionFix: lets Space Engineers 1 start with NVIDIA Smooth Motion turned on.
+/* GraphicsFix for Space Engineers 1: less video memory overflow on any graphics card, and a game that starts with
+ * NVIDIA Smooth Motion turned on.
  *
  * This d3d11.dll sits next to SpaceEngineers.exe and passes every call on to the real d3d11.dll in System32.
- * It changes two things, in memory only, while the game starts:
- *   overlay    the game creates a second, throwaway device "for the Steam overlay"; it gets its first device back instead
- *   aftermath  GFSDK_Aftermath_DX11_Initialize (NVIDIA's crash reporting library from 2017) answers "failed",
- *              so Aftermath never starts; the game carries on without it
- *   vramReserveMB  the game plans its texture pool from ALL the video memory Windows offers, without a margin, so it
- *              overflows; it is told there is this much less. 0 = off
- * To change one, put this in %APPDATA%\SpaceEngineers\SmoothMotionFix.ini:
+ * It changes these things, in memory only:
+ *   vram       any card. The game plans its texture pool from ALL the video memory Windows offers, without a margin, so
+ *              it overflows. It is told there is 10 % less.
+ *   aftermath  NVIDIA only. GFSDK_Aftermath_DX11_Initialize (crash reporting library from 2017) answers "failed", so
+ *              Aftermath never starts; the game carries on without it.
+ *   overlay    NVIDIA only. The game creates a second, throwaway device "for the Steam overlay"; it gets its first
+ *              device back instead.
+ * Settings, in %APPDATA%\\SpaceEngineers\\GraphicsFix.ini:
  *   [fix]
- *   overlay=0
+ *   vramReserveMB=1500   a fixed amount instead of 10 %; 0 = off
+ *   aftermath=0          leave Aftermath alone
+ *   overlay=0            leave the throwaway device alone
+ *   vramLog=0            do not write GraphicsFix.vram.csv
  * In any program other than SpaceEngineers.exe it only passes calls on. */
 #define COBJMACROS
 #include <windows.h>
@@ -22,7 +27,10 @@
 static HMODULE g_real;
 static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
 static WCHAR g_log[MAX_PATH];
-static int g_active, g_overlay, g_aftermath, g_reserve;
+static int g_active, g_overlay, g_aftermath, g_reserve, g_vramlog, g_cut;
+/* PCI vendor of the card the game renders with. */
+static volatile UINT g_vendor;
+#define NVIDIA 0x10DE
 static WCHAR g_csv[MAX_PATH];
 /* The device the game created last, the thread it did that on, and when. */
 static ID3D11Device *g_main;
@@ -50,27 +58,28 @@ static BOOL CALLBACK Init(PINIT_ONCE o, void *p, void **c) {
     WCHAR *name = wcsrchr(exe, L'\\');
     DWORD k = GetEnvironmentVariableW(L"APPDATA", ad, MAX_PATH);
     if (!name || lstrcmpiW(name + 1, L"SpaceEngineers.exe") || !k || k >= 200) return TRUE;
-    wsprintfW(g_log, L"%s\\SpaceEngineers\\SmoothMotionFix.log", ad);
-    wsprintfW(ini, L"%s\\SpaceEngineers\\SmoothMotionFix.ini", ad);
+    wsprintfW(g_log, L"%s\\SpaceEngineers\\GraphicsFix.log", ad);
+    wsprintfW(ini, L"%s\\SpaceEngineers\\GraphicsFix.ini", ad);
     g_overlay = GetPrivateProfileIntW(L"fix", L"overlay", 1, ini) != 0;
     g_aftermath = GetPrivateProfileIntW(L"fix", L"aftermath", 1, ini) != 0;
-    g_reserve = GetPrivateProfileIntW(L"fix", L"vramReserveMB", VRAM_RESERVE_DEFAULT, ini);
-    if (g_reserve < 0) g_reserve = 0;
+    g_reserve = GetPrivateProfileIntW(L"fix", L"vramReserveMB", -1, ini); /* -1 = automatic */
+    if (g_reserve < -1) g_reserve = 0;
     if (g_reserve > 8192) g_reserve = 8192;
-    wsprintfW(g_csv, L"%s\\SpaceEngineers\\SmoothMotionFix.vram.csv", ad);
+    g_vramlog = GetPrivateProfileIntW(L"fix", L"vramLog", 1, ini) != 0;
+    wsprintfW(g_csv, L"%s\\SpaceEngineers\\GraphicsFix.vram.csv", ad);
     g_active = 1;
-    Log(CREATE_ALWAYS, "SmoothMotionFix " FIX_VERSION ", overlay=%d aftermath=%d vramReserveMB=%d", g_overlay, g_aftermath, g_reserve);
+    Log(CREATE_ALWAYS, "GraphicsFix " FIX_VERSION ", overlay=%d aftermath=%d vramReserveMB=%d", g_overlay, g_aftermath, g_reserve);
     return TRUE;
 }
 static void Ensure(void) { InitOnceExecuteOnce(&g_once, Init, 0, 0); }
 
-/* Whether the call comes from the NVIDIA driver or the Steam overlay instead of the game. */
+/* Whether the call comes from a graphics driver or the Steam overlay instead of the game. */
 static int Foreign(void *caller) {
     HMODULE m = 0; char n[MAX_PATH] = "";
     if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)caller, &m)) return 0;
     GetModuleFileNameA(m, n, MAX_PATH);
     char *s = strrchr(n, '\\'); s = s ? s + 1 : n;
-    return !_strnicmp(s, "nv", 2) || !_strnicmp(s, "gameoverlay", 11);
+    return !_strnicmp(s, "nv", 2) || !_strnicmp(s, "amd", 3) || !_strnicmp(s, "ati", 3) || !_strnicmp(s, "gameoverlay", 11);
 }
 
 static void SkipAftermath(void) {
@@ -105,10 +114,13 @@ static int GameCaller(void *caller) {
 static HRESULT WINAPI MyQuery(IDXGIAdapter3 *a, UINT node, DXGI_MEMORY_SEGMENT_GROUP g, DXGI_QUERY_VIDEO_MEMORY_INFO *i) {
     HRESULT hr = g_qvmi(a, node, g, i);
     if (SUCCEEDED(hr) && i && g == DXGI_MEMORY_SEGMENT_GROUP_LOCAL && GameCaller(__builtin_return_address(0))) {
-        UINT64 cut = (UINT64)g_reserve << 20, real = i->Budget;
-        /* Never below half of what there is: small cards keep a usable pool. */
+        /* 10 % is about what the game's own plan is over by (it forgets its generated textures). */
+        UINT64 real = i->Budget, cut = g_reserve < 0 ? real / 10 : (UINT64)g_reserve << 20;
+        /* Never below half of what there is, and nothing on graphics without much memory of their own. */
         if (cut > real / 2) cut = real / 2;
+        if (real < ((UINT64)3 << 30)) cut = 0;
         i->Budget = real - cut;
+        g_cut = MB(cut);
         Log(OPEN_ALWAYS, "vram: Windows offers %u MB, the game is told %u MB", MB(real), MB(i->Budget));
     }
     return hr;
@@ -123,14 +135,17 @@ static DWORD CALLBACK VramLog(void *u) {
         HANDLE h = CreateFileW(g_csv, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_ALWAYS, 0, 0);
         if (h == INVALID_HANDLE_VALUE) continue;
         int n = 0;
+        if (GetFileSize(h, 0) > 2000000) { CloseHandle(h); DeleteFileW(g_csv); continue; } /* start over */
         if (GetFileSize(h, 0) == 0) n = snprintf(b, sizeof b, "time,reserve_mb,used_mb,budget_mb,shared_mb\r\n");
-        n += snprintf(b + n, sizeof b - n, "%04d-%02d-%02d %02d:%02d:%02d,%d,%u,%u,%u\r\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, g_reserve, MB(l.CurrentUsage), MB(l.Budget), MB(s.CurrentUsage));
+        n += snprintf(b + n, sizeof b - n, "%04d-%02d-%02d %02d:%02d:%02d,%d,%u,%u,%u\r\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, g_cut, MB(l.CurrentUsage), MB(l.Budget), MB(s.CurrentUsage));
         WriteFile(h, b, n, &w, 0); CloseHandle(h);
     }
 }
 /* Called for every device the game creates; the last one is the one it renders with. */
 static void WatchAdapter(IDXGIAdapter *ad) {
-    IDXGIAdapter3 *a3 = 0; DWORD old;
+    IDXGIAdapter3 *a3 = 0; DWORD old; DXGI_ADAPTER_DESC d = {0};
+    IDXGIAdapter_GetDesc(ad, &d);
+    g_vendor = d.VendorId;
     if (FAILED(IDXGIAdapter_QueryInterface(ad, &IID_IDXGIAdapter3, (void **)&a3))) return;
     if (!g_qvmi) {
         void **slot = (void **)&a3->lpVtbl->QueryVideoMemoryInfo;
@@ -139,7 +154,7 @@ static void WatchAdapter(IDXGIAdapter *ad) {
             *slot = (void *)MyQuery;
             VirtualProtect(slot, sizeof *slot, old, &old);
         }
-        HANDLE t = CreateThread(0, 0, VramLog, 0, 0, 0);
+        HANDLE t = g_vramlog ? CreateThread(0, 0, VramLog, 0, 0, 0) : 0;
         if (t) CloseHandle(t);
     }
     g_adapter = a3; /* the reference is kept: the log thread may still be using the one before */
@@ -152,8 +167,8 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(IDXGIAdapter *ad, D3D_DRI
     if (!real) return E_FAIL;
     if (!g_active || Foreign(caller)) return real(ad, ty, sw, fl, lv, nl, sdk, dev, out, ctx);
 
-    /* The throwaway device: asked for without an adapter, right after the real one, on the same thread. */
-    if (!ad && ty == D3D_DRIVER_TYPE_HARDWARE && dev && g_main && GetCurrentThreadId() == g_tid && GetTickCount64() - g_tick < 5000) {
+    /* The throwaway device (only matters for Smooth Motion): asked for without an adapter, right after the real one, on the same thread. */
+    if (!ad && ty == D3D_DRIVER_TYPE_HARDWARE && dev && g_main && g_vendor == NVIDIA && GetCurrentThreadId() == g_tid && GetTickCount64() - g_tick < 5000) {
         if (g_aftermath) SkipAftermath();
         if (g_overlay) {
             ID3D11Device_AddRef(g_main);
