@@ -34,6 +34,8 @@ const bool   LookAtBase  = true;  // also go over what stands on the arm's own b
 const double Below       = 0.3;   // m under the foot of the arm where it still works. Raise it if the arm stands on a pedestal
 readonly bool OnlyFoundation = true; // work only on what stands on the grid the arm is bolted to. Grows with it. false = all around
 readonly double ArmorNear = 2.5;  // m around a fixed machine block where the armor is welded too, 0 = only when you run armor
+const double FollowFar    = 6;    // m in front of you where follow welds armor
+const double KeepOff      = 2;    // m the arm stays away from you while it follows
 const double RetryAfter  = 120;   // s before a block that could not be fixed is tried again
 readonly bool LookAtYou  = false; // true = follow a player the [arm] sensor sees, while idle
 // ------------------------------
@@ -164,6 +166,7 @@ public void Main(string arg, UpdateType src)
   if (error == "" && state != S.Stopped && !ArmOk()) { Halt(); Go(S.Stopped); }
   frozen = false;
   foreach (var s in stops) if (s.IsWorking && s.IsActive) frozen = true;
+  if (follow) { FindYou(); if (you.HasValue && TooClose()) frozen = true; }
   if (frozen || waiting != "") Halt();
   else if (error == "") Step();
   if ((int)(now / Dt) % 3 == 0) Status();
@@ -185,6 +188,9 @@ void Command(string a)
     return;
   }
   if (error != "") return;
+  if (a == "polish") a = "armor";
+  bool was = follow;
+  if (a == "on" || a == "off" || a == "home" || a == "stop" || a == "scan" || a == "armor" || a == "toggle" || a == "follow") { follow = false; you = null; }
   if (a == "toggle") a = auto ? "off" : "on";
   switch (a)
   {
@@ -208,6 +214,14 @@ void Command(string a)
       wantScan = true;
       Leave();
       break;
+    case "follow":
+      path.Clear();
+      NoArmor();
+      seenPlates.Clear();
+      if (!was && sensors.Count == 0) note = "follow needs a sensor with " + Tag;
+      else follow = !was;
+      Leave();
+      break;
     case "armor":
       path.Clear();
       NoArmor();
@@ -229,6 +243,11 @@ readonly List<Plate> plates = new List<Plate>();                         // stil
 readonly List<IMyTerminalBlock> skins = new List<IMyTerminalBlock>();    // one block of each grid still to be listed
 readonly List<KeyValuePair<long, Vector3D>> mended = new List<KeyValuePair<long, Vector3D>>();     // grid and place of fixed blocks
 bool armorAll, listing;
+bool follow;                        // weld the armor in front of the player
+Vector3D? you;
+Vector3D youFront, listFrom, listFront;
+double youSeen, youSpeed, listNext, lastPlate;
+readonly Dictionary<string, double> seenPlates = new Dictionary<string, double>();    // armor that was done, until when
 Vector3I skinAt, skinLo, skinHi;
 int plateAt, plateDone, plateLost;
 Plate plateBest;
@@ -445,7 +464,7 @@ void Step()
         if (inState < (job.Anchor != 0 ? Dwell * 1.5 : Dwell)) return;
         if (job.Anchor == 0) { Next(); return; }
         Covered(job);
-        Slide();
+        if (follow && Turned()) Go(S.Retreat); else Slide();
         return;
       }
       var b = job.Grid.GetCubeBlock(job.Cell);
@@ -485,7 +504,7 @@ void Step()
       if (err > tol * 2 && !Stalled(err)) return;
       job = null;
       if (path.Count > 0 || projScan) Next();
-      else if ((auto || armorAll) && !wantScan) { cursor = hurt = 0; Array.Clear(tally, 0, tally.Length); best = null; checkedAll = false; Go(S.Idle); }
+      else if ((auto || armorAll || follow) && !wantScan) { cursor = hurt = 0; Array.Clear(tally, 0, tally.Length); best = null; checkedAll = false; Go(S.Idle); }
       else Go(S.Homing);
       return;
   }
@@ -493,6 +512,7 @@ void Step()
 
 void Idle()
 {
+  if (follow) { if (folded && atHome && readyTry < 40) FindReady(); else Follow(); return; }
   if (!auto && !armorAll) { if (!atHome) Go(S.Homing); else if (round) Go(S.Look); else Look(); return; }
 
   if (folded && atHome && readyTry < 40) { FindReady(); return; }
@@ -1048,6 +1068,91 @@ void NoArmor()
   plateAt = plateDone = plateLost = 0;
 }
 
+// Where is the closest player, and which way do they face?
+void FindYou()
+{
+  double least = double.MaxValue;
+  var root = joints[0].B.GetPosition();
+  foreach (var s in sensors)
+  {
+    seen.Clear();
+    s.DetectedEntities(seen);
+    foreach (var e in seen)
+    {
+      double far = Vector3D.Distance(e.Position, root);
+      if (e.Type != MyDetectedEntityType.CharacterHuman || far >= least) continue;
+      least = far;
+      you = e.Position;
+      youSeen = now;
+      youSpeed = e.Velocity.Length();
+      var up = joints[0].B.WorldMatrix.Up;
+      youFront = e.Orientation.Forward;
+      youFront -= up * Vector3D.Dot(youFront, up);
+      if (youFront.Length() > 0.3) youFront.Normalize(); else youFront = Vector3D.Zero;     // looking straight up or down: all around
+    }
+  }
+  if (now - youSeen > 3) you = null;       // the sensor may be on the arm and look away for a moment
+}
+
+// Distance from the player to the closest part of the arm, as it is now.
+bool TooClose()
+{
+  for (int i = 1; i <= joints.Count; i++)
+  {
+    var a = joints[i - 1].B.GetPosition();
+    var b = i < joints.Count ? joints[i].B.GetPosition() : Tip();
+    var d = b - a;
+    double f = MathHelper.Clamp(Vector3D.Dot(you.Value - a, d) / Math.Max(0.01, d.LengthSquared()), 0, 1);
+    if (i > 1 && Vector3D.Distance(you.Value, a + d * f) < KeepOff * 0.6 + wide / 2) return true;
+  }
+  return false;
+}
+
+bool Turned() { return !you.HasValue || Vector3D.Distance(you.Value, listFrom) > 1 || Vector3D.Dot(youFront, listFront) < 0.85 && youFront + listFront != Vector3D.Zero; }
+
+// Is this spot in front of the player, but not too close to them?
+bool Ahead(Vector3D p)
+{
+  var d = p - listFrom;
+  double far = d.Length();
+  if (far < KeepOff + wide / 2 || far > FollowFar) return false;
+  if (listFront == Vector3D.Zero) return true;
+  var up = joints[0].B.WorldMatrix.Up;
+  d -= up * Vector3D.Dot(d, up);
+  double ahead = Vector3D.Dot(d, listFront);
+  return ahead > 0 && (d - listFront * ahead).Length() < Math.Max(1.2, ahead * 0.3);
+}
+
+// Stays where it is while there is nothing to do near the player, and goes home when they are gone.
+void Follow()
+{
+  if (!you.HasValue || Turned()) { plates.Clear(); skins.Clear(); plateBest = null; plateJob = plateHold = null; plateAt = 0; listing = false; }
+  if (!you.HasValue) { if (!atHome) Go(S.Homing); else foreach (var j in joints) SetV(j, 0); return; }
+  if (plates.Count > 0 || plateJob != null || listing)
+  {
+    lastPlate = now;
+    Armor();
+    return;
+  }
+  foreach (var j in joints) SetV(j, 0);
+  if (youSpeed > 0.5) return;              // wait until they stand still
+  if (Turned() || now > listNext)
+  {
+    listNext = now + 3;
+    listFrom = you.Value;
+    listFront = youFront;
+    listing = true;
+    skins.Clear();
+    GridTerminalSystem.GetBlocks(blocks);
+    var known = new HashSet<long>(armGrids);
+    foreach (var b in blocks) if (known.Add(b.CubeGrid.EntityId)) skins.Add(b);
+    Box();
+  }
+  else if (!atHome && now - lastPlate > 30) Go(S.Homing);
+}
+
+static string PlateKey(IMyCubeGrid g, Vector3I c) { return g.EntityId + ":" + c.X + ":" + c.Y + ":" + c.Z; }
+
 // Next piece of armor work: list what there is, then one place after the other. False = nothing to do.
 bool Armor()
 {
@@ -1071,6 +1176,7 @@ bool Armor()
     return true;
   }
   if (plates.Count > 0) { PickPlate(); return true; }
+  if (follow && !listing) return false;
   if (!listing)
   {
     if (plateDone + plateLost > 0)
@@ -1106,8 +1212,8 @@ void Box()
 {
   if (skins.Count == 0) return;
   var g = skins[skins.Count - 1].CubeGrid;
-  var c = g.WorldToGridInteger(joints[0].B.GetPosition());
-  var r = new Vector3I((int)Math.Ceiling(reach / g.GridSize));
+  var c = g.WorldToGridInteger(follow ? listFrom + listFront * FollowFar * 0.5 : joints[0].B.GetPosition());
+  var r = new Vector3I((int)Math.Ceiling((follow ? listFront == Vector3D.Zero ? FollowFar : FollowFar * 0.6 : reach) / g.GridSize));
   skinLo = skinAt = Vector3I.Max(g.Min, c - r);
   skinHi = Vector3I.Min(g.Max, c + r);
 }
@@ -1132,7 +1238,12 @@ void List()
     int bad = 0;
     for (int i = 0; i < 6; i++) if (g.CubeExists(c + Dirs[i])) bad |= 1 << i;
     if (bad == 63 || g.GetCubeBlock(c) != null) continue;          // inside, or a machine block
-    if (!armorAll)
+    if (follow)
+    {
+      double until;
+      if (!Ahead(g.GridIntegerToWorld(c)) || seenPlates.TryGetValue(PlateKey(g, c), out until) && until > now) continue;
+    }
+    else if (!armorAll)
     {
       bool near = false;
       foreach (var m in mended) if (m.Key == g.EntityId && Vector3D.Distance(m.Value, new Vector3D(c) * size) < ArmorNear + size / 2) near = true;
@@ -1233,7 +1344,7 @@ void BadPlate(Job j)
     var q = plates[i];
     if (q.Grid != j.Grid || (q.Cell - j.Cell).RectangularLength() > (miss > 1 ? 1 : 0)) continue;
     q.Bad |= 1 << j.Side;
-    if (q.Bad == NoSide) { plates.RemoveAt(i); plateLost++; }
+    if (q.Bad == NoSide) { seenPlates[PlateKey(q.Grid, q.Cell)] = now + 600; plates.RemoveAt(i); plateLost++; }
   }
 }
 
@@ -1242,7 +1353,7 @@ void Covered(Job j)
 {
   double size = j.Grid.GridSize;
   for (int i = plates.Count - 1; i >= 0; i--)
-    if (plates[i].Grid == j.Grid && Vector3D.Distance(new Vector3D(plates[i].Cell), new Vector3D(j.Cell)) * size < step * 0.8 + 0.01) { plates.RemoveAt(i); plateDone++; }
+    if (plates[i].Grid == j.Grid && Vector3D.Distance(new Vector3D(plates[i].Cell), new Vector3D(j.Cell)) * size < step * 0.8 + 0.01) { seenPlates[PlateKey(j.Grid, plates[i].Cell)] = now + 600; plates.RemoveAt(i); plateDone++; }
 }
 
 // Along the same flat surface the hand can go on without backing off.
@@ -1632,6 +1743,7 @@ bool Free(IMyCubeGrid work)
     {
       var p = a + d * k / n;
       if (Vector3D.DistanceSquared(p, root) < 9) continue;   // right at its own foot
+      if (Near(p)) grazes += 4;
       if (work.CubeExists(work.WorldToGridInteger(p))) grazes++;
       else if (work != foot && foot.CubeExists(foot.WorldToGridInteger(p))) grazes++;
     }
@@ -1926,9 +2038,11 @@ int Bumps(IMyCubeGrid work)
   return n;
 }
 
+bool Near(Vector3D p) { return follow && you.HasValue && Vector3D.DistanceSquared(p, you.Value) < (KeepOff + wide / 2) * (KeepOff + wide / 2); }
+
 bool Solid(Vector3D p, IMyCubeGrid work)
 {
-  return foot.CubeExists(foot.WorldToGridInteger(p)) || work != null && work != foot && work.CubeExists(work.WorldToGridInteger(p));
+  return follow && you.HasValue && Vector3D.DistanceSquared(p, you.Value) < KeepOff * KeepOff || foot.CubeExists(foot.WorldToGridInteger(p)) || work != null && work != foot && work.CubeExists(work.WorldToGridInteger(p));
 }
 
 // Moves to a joint pose by the first route that is clear. 1 = there, 0 = on the way, -1 = no way.
@@ -2167,7 +2281,7 @@ void Setup()
 
 void Status()
 {
-  sb.Clear().Append("ROBOT ARM  ").Append(auto ? "auto" : "manual").Append('\n');
+  sb.Clear().Append("ROBOT ARM  ").Append(follow ? "follow" : auto ? "auto" : "manual").Append('\n');
   if (error != "") sb.Append("PROBLEM: ").Append(error).Append('\n');
   else
   {
@@ -2214,7 +2328,8 @@ string Doing()
     case S.Pick: return "Planning";
     case S.Look: return "Looking around";
     case S.Touch: return "Welding what is in front of me";
-    default: return looking ? "Looking at you" : auto && !atHome ? "Planning" : "Waiting for work";
+    default: if (follow) return !you.HasValue ? "Following: the sensor sees nobody" : plates.Count > 0 || listing ? "Planning" : "Following you: face the armor and stand still";
+      return looking ? "Looking at you" : auto && !atHome ? "Planning" : "Waiting for work";
   }
 }
 

@@ -65,7 +65,8 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 | `home` | Go to the resting pose |
 | `sethome` | Save the current pose as the resting pose. Run `stop` first. |
 | `scan` | Look around once with the camera, weld what it finds and go home |
-| `armor` | Go over all armor within reach on the base and on docked ships, then go home. Takes minutes on a bigger ship |
+| `armor` or `polish` | Go over all armor within reach on the base and on docked ships, then go home. Takes minutes on a bigger ship |
+| `follow` | Weld the armor in front of you, wherever you go. Run it again to stop. See below |
 | `reload` | Reread the blocks after rebuilding or a fault |
 
 ## What it can detect
@@ -94,6 +95,7 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 - If a rehearsal only grazes the base, the arm still makes a careful attempt at half speed, so it can touch the base there.
 - Before moving, the arm checks the whole way there against the blocks of its base. If the direct way is blocked it goes by its rest pose, or straightens up, turns above the obstacle and comes down again.
 - Things on another grid (a parked ship, rocks, you) are not known beforehand. If the arm bumps into one, it backs up, remembers the spot for five minutes and tries other ways round: folded differently, lifted differently or turning the other way. If the planned way home fails, it retraces the way it came. Only when it stays trapped for about two minutes does it stop.
+- **Follow:** needs a sensor named `[arm]` that detects players and covers the whole platform, best placed on the platform and not on the arm. Stand about 3 to 5 m from the damage, face it and stand still: the arm welds the armor in front of you, up to 6 m away (`FollowFar`). It leaves out everything closer than about 2.5 m to you (`KeepOff`), plans around you and freezes if you walk up to it. It does each spot once; run `follow` twice to do it again. While it follows, it doesn't repair machine blocks. Out of the sensor's sight, it goes home.
 - **Work area:** the arm works only on what is on or above the grid it is bolted to, plus 1 m around it. The size is read from the grid, so it grows when you expand the foundation. The area is a rectangle around the whole grid. A foundation less than 6 m wide has no limit. Docked ships count even where they stick out over the edge. Set `OnlyFoundation` to `false` to work all around, for example on scanned ships that are parked beside it. Projections are built wherever they are.
 - **Chairs, seats and other odd shapes:** the welder has to touch the real shape of a block, which can fill only part of its space. If a block doesn't get better, the arm slowly moves in closer, at most to the middle of the block, then a little to each side, then tries from another direction. It can push against the block while it does that. With no parts in the welder it goes through the same steps before it gives up, about half a minute per block.
 - **Any angle:** when a block can't be reached straight on or at a slant, the arm looks for any pose that puts the welder on it without touching anything, and goes there.
