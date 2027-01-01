@@ -36,6 +36,7 @@ readonly bool OnlyFoundation = true; // work only on what stands on the grid the
 readonly double ArmorNear = 2.5;  // m around a fixed machine block where the armor is welded too, 0 = only when you run armor
 const double FollowFar    = 6;    // m in front of you where follow welds armor
 const double KeepOff      = 2;    // m the arm stays away from you while it follows
+const float  SensorRange  = 25;   // m to every side, follow opens its sensors at least this far
 const double RetryAfter  = 120;   // s before a block that could not be fixed is tried again
 readonly bool LookAtYou  = false; // true = follow a player the [arm] sensor sees, while idle
 // ------------------------------
@@ -227,8 +228,14 @@ void Command(string a)
 			hover = null;
 			hoverFor = Vector3D.Zero;
 			GridTerminalSystem.GetBlocksOfType(sensors, b => Has(b, Tag) && b.IsSameConstructAs(Me));     // maybe there is a new one
-			if (!was && sensors.Count == 0) note = "follow needs a sensor with " + Tag;
+			if (!was && sensors.Count == 0)
+			{
+				var any = new List<IMySensorBlock>();
+				GridTerminalSystem.GetBlocksOfType(any, b => b.IsSameConstructAs(Me) && !Has(b, StopTag));
+				note = any.Count == 0 ? "follow needs a sensor on the platform" : "follow: rename \"" + any[0].CustomName + "\" to \"" + any[0].CustomName + " " + Tag + "\"";
+			}
 			else follow = !was;
+			if (follow) OpenEyes();
 			Leave();
 			break;
 		case "armor":
@@ -1076,6 +1083,22 @@ void NoArmor()
 	plateJob = null;
 	plateHold = null;
 	plateAt = plateDone = plateLost = 0;
+}
+
+// Sets the sensors so that they can see the player on the whole platform. Never makes a range smaller.
+void OpenEyes()
+{
+	foreach (var s in sensors)
+	{
+		s.Enabled = true;
+		s.DetectPlayers = s.DetectOwner = s.DetectFriendly = true;
+		s.LeftExtend = Math.Max(s.LeftExtend, SensorRange);
+		s.RightExtend = Math.Max(s.RightExtend, SensorRange);
+		s.TopExtend = Math.Max(s.TopExtend, SensorRange);
+		s.BottomExtend = Math.Max(s.BottomExtend, SensorRange);
+		s.FrontExtend = Math.Max(s.FrontExtend, SensorRange);
+		s.BackExtend = Math.Max(s.BackExtend, SensorRange);
+	}
 }
 
 // Where is the closest player, and which way do they face?
@@ -2374,7 +2397,7 @@ void Status()
 			int working = 0;
 			foreach (var q in sensors) if (q.IsWorking) working++;
 			sb.Append("Sensors with ").Append(Tag).Append(": ").Append(sensors.Count).Append(working < sensors.Count ? ", switched on: " + working : "").Append('\n');
-			sb.Append(you.HasValue ? "I see you, " + Vector3D.Distance(you.Value, joints[0].B.GetPosition()).ToString("0.0") + " m from the arm" : "I don't see you: range too short, or Detect Players is off").Append('\n');
+			sb.Append(you.HasValue ? "I see you, " + Vector3D.Distance(you.Value, joints[0].B.GetPosition()).ToString("0.0") + " m from the arm" : working == 0 ? "The sensor is not finished, switched off or has no power" : "I don't see you: come closer to the sensor, and don't sit in a seat").Append('\n');
 			if (you.HasValue && !listing && plates.Count == 0)
 				sb.Append(youSpeed > 0.5 ? "Stand still, then I start" : frontAll == 0 ? "No armor " + (KeepOff + wide / 2).ToString("0.#") + " to " + FollowFar + " m in front of you" :
                   frontOpen == 0 ? "The armor in front of you is done, or out of my reach" : "Done here, go to the next spot").Append('\n');
