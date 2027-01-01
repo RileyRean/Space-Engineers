@@ -166,6 +166,7 @@ public void Main(string arg, UpdateType src)
   if (error == "" && state != S.Stopped && !ArmOk()) { Halt(); Go(S.Stopped); }
   frozen = false;
   foreach (var s in stops) if (s.IsWorking && s.IsActive) frozen = true;
+  if (error == "") Docks();
   if (frozen || waiting != "") Halt();
   else if (error == "") Step();
   if ((int)(now / Dt) % 3 == 0) Status();
@@ -243,6 +244,7 @@ double plateScore;
 int hull;                           // armor blocks on the map
 readonly HashSet<long> polished = new HashSet<long>(), fresh = new HashSet<long>();    // docked ships: done already, and next
 double dockNext;
+bool onBase;                        // nothing docked: polish what stands on the base
 bool wantScan;
 IMyTerminalBlock hunt, huntNext;    // a block without a simple way in, any pose that gets the welder there will do
 int huntTry;
@@ -1098,7 +1100,8 @@ bool Armor()
   {
     if (plateDone + plateLost > 0)
     {
-      note = (polish ? "Polish" : "Armor") + ": went over " + plateDone + " blocks" + (plateLost > 0 ? ", " + plateLost + " can't be reached" : "");
+      var said = "went over " + plateDone + " blocks" + (plateLost > 0 ? ", " + plateLost + " can't be reached" : "") + (plateDone == 0 && why != "" ? ": " + why : "");
+      if (polish) polishText = said; else note = "Armor: " + said;
       plateDone = plateLost = 0;
     }
     if (mapped)
@@ -1112,17 +1115,18 @@ bool Armor()
     listing = true;
     skins.Clear();
     GridTerminalSystem.GetBlocks(blocks);
+    onBase = true;
+    if (polish) foreach (var b in blocks) if (b.CubeGrid != foot && !armGrids.Contains(b.CubeGrid.EntityId)) onBase = false;
     var known = new HashSet<long>(armGrids);
     foreach (var b in blocks)
     {
       long id = b.CubeGrid.EntityId;
       if (known.Contains(id)) continue;
       known.Add(id);
-      bool wanted = armorAll && (!polish || b.CubeGrid != foot && (fresh.Count == 0 || fresh.Contains(id)));
+      bool wanted = armorAll && (!polish || onBase || b.CubeGrid != foot && (fresh.Count == 0 || fresh.Contains(id)));
       if (!polish) foreach (var m in mended) if (m.Key == id) wanted = true;
       if (wanted) skins.Add(b);
     }
-    if (polish && skins.Count == 0) note = "Nothing to polish: dock a ship with a connector first";
     Box();
     return true;
   }
@@ -1132,25 +1136,40 @@ bool Armor()
     mapped = true;
     if (!polish) mended.Clear();
     hull = plates.Count + plateLost;
-    if (hull == 0 && polish && note == "") note = "Polish: no part of the ship is within reach (" + reach.ToString("0") + " m)";
+    if (hull == 0 && polish) polishText = onBase ? "no ship is docked, and nothing stands on the base" : "no part of the ship is within reach (" + reach.ToString("0") + " m)";
     return true;
   }
   List();
   return true;
 }
 
-// Did a ship dock that wasn't polished yet? Parts of the base and stations don't count.
+// Which ships are docked? Parts of the base don't count, and neither does the station a small base is docked to.
+void Docks()
+{
+  if (now < dockNext) return;
+  dockNext = now + 2;
+  GridTerminalSystem.GetBlocks(dockBlocks);
+  docked.Clear();
+  dockText = "";
+  var known = new HashSet<long>();
+  foreach (var b in dockBlocks)
+  {
+    var g = b.CubeGrid;
+    if (!known.Add(g.EntityId) || g == foot || armGrids.Contains(g.EntityId) || b.IsSameConstructAs(Me) || g.IsStatic && !foot.IsStatic) continue;
+    docked.Add(g.EntityId);
+    dockText += (dockText == "" ? "" : ", ") + g.CustomName + (polished.Contains(g.EntityId) ? " (polish started)" : "");
+  }
+  polished.IntersectWith(known);
+}
+readonly List<IMyTerminalBlock> dockBlocks = new List<IMyTerminalBlock>();
+readonly HashSet<long> docked = new HashSet<long>();
+string dockText = "", polishText = "";
+
+// Did a ship dock that wasn't polished yet?
 bool NewShip()
 {
-  if (now < dockNext) return false;
-  dockNext = now + 1;
-  GridTerminalSystem.GetBlocks(blocks);
   fresh.Clear();
-  var known = new HashSet<long>();
-  foreach (var b in blocks)
-    if (known.Add(b.CubeGrid.EntityId) && !b.CubeGrid.IsStatic && !b.IsSameConstructAs(Me) && !polished.Contains(b.CubeGrid.EntityId)) fresh.Add(b.CubeGrid.EntityId);
-  polished.IntersectWith(known);
-  polished.UnionWith(fresh);
+  foreach (var id in docked) if (polished.Add(id)) fresh.Add(id);
   return fresh.Count > 0;
 }
 
@@ -1192,7 +1211,7 @@ void List()
       if (!near) continue;
     }
     var p = g.GridIntegerToWorld(c);
-    if (Vector3D.Distance(p, root) > reach || Under(p) || g == foot && !Standing(p) || g.IsStatic && Outside(p)) continue;
+    if (Vector3D.Distance(p, root) > reach || Under(p) || g == foot && !Standing(p) || g.IsStatic && !polish && Outside(p)) continue;
     for (int i = 0; i < 6; i++)
       for (int k = 2; k <= free && (bad & 1 << i) == 0; k++) if (g.CubeExists(c + Dirs[i] * k)) bad |= 1 << i;
     for (int i = 6; i < Dirs.Length; i++) if (!Beside(g, c, i)) bad |= 1 << i;
@@ -2235,6 +2254,8 @@ void Status()
       sb.Append('\n');
     }
     sb.Append("Work area: ").Append(Area()).Append('\n');
+    sb.Append("Docked ships: ").Append(dockText == "" ? "none" : dockText).Append('\n');
+    if (polishText != "" && !polish) sb.Append("Polish: ").Append(polishText).Append('\n');
     sb.Append("Blocks fixed: ").Append(fixedCount).Append('\n');
     sb.Append("Damaged machine blocks: ").Append(hurtShown);
     if (hurtShown > 0) sb.Append(" (nearest: ").Append(hurtShownName).Append(", ").Append(hurtShownNear.ToString("0.0")).Append(" m)");
