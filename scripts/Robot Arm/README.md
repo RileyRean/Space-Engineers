@@ -66,7 +66,7 @@ A simpler arm without pistons, using 3x3 parts so large components fit through: 
 | `sethome` | Save the current pose as the resting pose. Run `stop` first. |
 | `scan` | Look around once with the camera, weld what it finds and go home |
 | `armor` | Go over all armor within reach on the base and on docked ships, then go home. Takes minutes on a bigger ship |
-| `polish` | The same, but only the hull of docked ships, not your own base. The arm maps the hull first, then goes along it and welds each spot for about 4.5 s, damaged or not |
+| `polish` | Go over the whole hull of docked ships, not your own base: map it first, then weld each spot for about 4.5 s, damaged or not. While the arm is `on`, it does this by itself once per docking, after the repairs (`AutoPolish`) |
 | `reload` | Reread the blocks after rebuilding or a fault |
 
 ## What it can detect

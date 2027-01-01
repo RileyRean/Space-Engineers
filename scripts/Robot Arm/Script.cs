@@ -35,6 +35,7 @@ const bool   LookAtBase  = true;  // also go over what stands on the arm's own b
 const double Below       = 0.3;   // m under the foot of the arm where it still works. Raise it if the arm stands on a pedestal
 readonly bool OnlyFoundation = true; // work only on what stands on the grid the arm is bolted to. Grows with it. false = all around
 readonly double ArmorNear = 2.5;  // m around a fixed machine block where the armor is welded too, 0 = only when you run armor
+readonly bool AutoPolish  = true; // go over the whole hull of a docked ship once, after the repairs. Again when it docks again
 const double RetryAfter  = 120;   // s before a block that could not be fixed is tried again
 readonly bool LookAtYou  = false; // true = follow a player the [arm] sensor sees, while idle
 // ------------------------------
@@ -189,7 +190,7 @@ void Command(string a)
   if (a == "toggle") a = auto ? "off" : "on";
   switch (a)
   {
-    case "on": auto = true; NoArmor(); skip.Clear(); tried.Clear(); misses.Clear(); closest.Clear(); verdict.Clear(); touchNext.Clear(); bumps.Clear(); hunted.Clear(); hunt = huntNext = null; feelNext = 0; looked.Clear(); lookNext = 0; view = 0; round = false; scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
+    case "on": auto = true; NoArmor(); polished.Clear(); skip.Clear(); tried.Clear(); misses.Clear(); closest.Clear(); verdict.Clear(); touchNext.Clear(); bumps.Clear(); hunted.Clear(); hunt = huntNext = null; feelNext = 0; looked.Clear(); lookNext = 0; view = 0; round = false; scanned.Clear(); projRetry = 0; if (state == S.Stopped) Go(S.Homing); break;
     case "off": auto = round = false; NoArmor(); path.Clear(); Leave(); break;
     case "home": round = false; NoArmor(); path.Clear(); Leave(); break;
     case "stop": auto = round = false; NoArmor(); path.Clear(); job = null; Halt(); Go(S.Stopped); break;
@@ -215,6 +216,7 @@ void Command(string a)
       NoArmor();
       armorAll = true;
       polish = a == "polish";
+      fresh.Clear();
       Leave();
       break;
     default: note = "Unknown argument: " + a; break;
@@ -239,6 +241,8 @@ Job plateJob;
 double plateScore;
 
 int hull;                           // armor blocks on the map
+readonly HashSet<long> polished = new HashSet<long>(), fresh = new HashSet<long>();    // docked ships: done already, and next
+double dockNext;
 bool wantScan;
 IMyTerminalBlock hunt, huntNext;    // a block without a simple way in, any pose that gets the welder there will do
 int huntTry;
@@ -1103,6 +1107,7 @@ bool Armor()
       mapped = armorAll = polish = false;
     }
     if (ArmorNear <= 0) mended.Clear();
+    if (auto && !armorAll && AutoPolish && NewShip()) { armorAll = polish = true; mended.RemoveAll(m => m.Key != foot.EntityId); }
     if (!armorAll && mended.Count == 0) return false;
     listing = true;
     skins.Clear();
@@ -1113,17 +1118,40 @@ bool Armor()
       long id = b.CubeGrid.EntityId;
       if (known.Contains(id)) continue;
       known.Add(id);
-      bool wanted = armorAll && !(polish && b.CubeGrid == foot);
-      foreach (var m in mended) if (m.Key == id) wanted = true;
+      bool wanted = armorAll && (!polish || b.CubeGrid != foot && (fresh.Count == 0 || fresh.Contains(id)));
+      if (!polish) foreach (var m in mended) if (m.Key == id) wanted = true;
       if (wanted) skins.Add(b);
     }
     if (polish && skins.Count == 0) note = "Nothing to polish: dock a ship with a connector first";
     Box();
     return true;
   }
-  if (skins.Count == 0) { listing = false; mapped = true; mended.Clear(); hull = plates.Count + plateLost; return true; }
+  if (skins.Count == 0)
+  {
+    listing = false;
+    mapped = true;
+    if (!polish) mended.Clear();
+    hull = plates.Count + plateLost;
+    if (hull == 0 && polish && note == "") note = "Polish: no part of the ship is within reach (" + reach.ToString("0") + " m)";
+    return true;
+  }
   List();
   return true;
+}
+
+// Did a ship dock that wasn't polished yet? Parts of the base and stations don't count.
+bool NewShip()
+{
+  if (now < dockNext) return false;
+  dockNext = now + 1;
+  GridTerminalSystem.GetBlocks(blocks);
+  fresh.Clear();
+  var known = new HashSet<long>();
+  foreach (var b in blocks)
+    if (known.Add(b.CubeGrid.EntityId) && !b.CubeGrid.IsStatic && !b.IsSameConstructAs(Me) && !polished.Contains(b.CubeGrid.EntityId)) fresh.Add(b.CubeGrid.EntityId);
+  polished.IntersectWith(known);
+  polished.UnionWith(fresh);
+  return fresh.Count > 0;
 }
 
 // The part of the next grid that is within reach.
@@ -1156,7 +1184,7 @@ void List()
     if (!g.CubeExists(c)) continue;
     int bad = 0;
     for (int i = 0; i < 6; i++) if (g.CubeExists(c + Dirs[i])) bad |= 1 << i;
-    if (bad == 63 || g.GetCubeBlock(c) != null) continue;          // inside, or a machine block
+    if (bad == 63 || !polish && g.GetCubeBlock(c) != null) continue;          // inside, or a machine block
     if (!armorAll)
     {
       bool near = false;
@@ -1618,7 +1646,7 @@ bool Rehearse(Job t)
   Load();
   if (ready != null && (atHome || t.Again)) Ready(p);
   nearly = false;
-  double exact = t.Side < 6 ? 0.8 : 0.93;       // a slanted way in is narrow
+  double exact = t.Side >= 6 ? 0.93 : t.Anchor != 0 ? 0.3 : 0.8;       // a slanted way in is narrow, the hull may be welded at an angle
   for (int i = 0; i < 2; i++)
   {
     bool there = Imagine(i == 0 ? p + n * lift : p, -n, exact);
