@@ -163,14 +163,19 @@ public void Main(string arg, UpdateType src)
 
   now += Dt;
   inState += Dt;
+  // what this script costs: the time of the run before this one, over the last ten seconds or so
+  double ms = Runtime.LastRunTimeMs;
+  if (now > 1) { msMean += (ms - msMean) * 0.02; msPeak = Math.Max(ms, msPeak * 0.98); }
   if (error == "" && state != S.Stopped && !ArmOk()) { Halt(); Go(S.Stopped); }
   frozen = false;
   foreach (var s in stops) if (s.IsWorking && s.IsActive) frozen = true;
   if (follow) { FindYou(); if (you.HasValue && TooClose()) frozen = true; }
   if (frozen || waiting != "") Halt();
   else if (error == "") Step();
+  workPeak = Math.Max(Runtime.CurrentInstructionCount * 100.0 / Runtime.MaxInstructionCount, workPeak * 0.98);
   if ((int)(now / Dt) % 3 == 0) Status();
 }
+double msMean, msPeak, workPeak;
 
 void Command(string a)
 {
@@ -218,6 +223,8 @@ void Command(string a)
       path.Clear();
       NoArmor();
       seenPlates.Clear();
+      frontAll = frontOpen = 0;
+      GridTerminalSystem.GetBlocksOfType(sensors, b => Has(b, Tag) && b.IsSameConstructAs(Me));     // maybe there is a new one
       if (!was && sensors.Count == 0) note = "follow needs a sensor with " + Tag;
       else follow = !was;
       Leave();
@@ -246,6 +253,7 @@ bool armorAll, listing;
 bool follow;                        // weld the armor in front of the player
 Vector3D? you;
 Vector3D youFront, listFrom, listFront;
+int frontAll, frontOpen;            // armor in front of the player: all of it, and what the arm may try
 double youSeen, youSpeed, listNext, lastPlate;
 readonly Dictionary<string, double> seenPlates = new Dictionary<string, double>();    // armor that was done, until when
 Vector3I skinAt, skinLo, skinHi;
@@ -1142,6 +1150,7 @@ void Follow()
     listFrom = you.Value;
     listFront = youFront;
     listing = true;
+    frontAll = frontOpen = 0;
     skins.Clear();
     GridTerminalSystem.GetBlocks(blocks);
     var known = new HashSet<long>(armGrids);
@@ -1241,7 +1250,9 @@ void List()
     if (follow)
     {
       double until;
-      if (!Ahead(g.GridIntegerToWorld(c)) || seenPlates.TryGetValue(PlateKey(g, c), out until) && until > now) continue;
+      if (!Ahead(g.GridIntegerToWorld(c))) continue;
+      frontAll++;
+      if (seenPlates.TryGetValue(PlateKey(g, c), out until) && until > now) continue;
     }
     else if (!armorAll)
     {
@@ -1255,6 +1266,7 @@ void List()
       for (int k = 2; k <= free && (bad & 1 << i) == 0; k++) if (g.CubeExists(c + Dirs[i] * k)) bad |= 1 << i;
     for (int i = 6; i < Dirs.Length; i++) if (!Beside(g, c, i)) bad |= 1 << i;
     if (bad == NoSide) { plateLost++; continue; }
+    frontOpen++;
     plates.Add(new Plate { Grid = g, Anchor = b.EntityId, Cell = c, Bad = bad });
   }
   if (done) { skins.RemoveAt(skins.Count - 1); Box(); }
@@ -2295,6 +2307,16 @@ void Status()
       if (lo > -7 || hi < 7) sb.Append(" (limits ").Append(Deg(lo)).Append(" to ").Append(Deg(hi)).Append(hi - lo < 2 ? ") TOO NARROW" : ")");
       sb.Append('\n');
     }
+    if (follow)
+    {
+      int working = 0;
+      foreach (var q in sensors) if (q.IsWorking) working++;
+      sb.Append("Sensors with ").Append(Tag).Append(": ").Append(sensors.Count).Append(working < sensors.Count ? ", switched on: " + working : "").Append('\n');
+      sb.Append(you.HasValue ? "I see you, " + Vector3D.Distance(you.Value, joints[0].B.GetPosition()).ToString("0.0") + " m from the arm" : "I don't see you: range too short, or Detect Players is off").Append('\n');
+      if (you.HasValue && !listing && plates.Count == 0)
+        sb.Append(youSpeed > 0.5 ? "Stand still, then I start" : frontAll == 0 ? "No armor " + (KeepOff + wide / 2).ToString("0.#") + " to " + FollowFar + " m in front of you" :
+                  frontOpen == 0 ? "The armor in front of you is done, or out of my reach" : "Done here, go to the next spot").Append('\n');
+    }
     sb.Append("Work area: ").Append(Area()).Append('\n');
     sb.Append("Blocks fixed: ").Append(fixedCount).Append('\n');
     sb.Append("Damaged machine blocks: ").Append(hurtShown);
@@ -2306,6 +2328,8 @@ void Status()
     if (path.Count > 0) sb.Append("Points left: ").Append(path.Count).Append('\n');
   }
   if (note != "") sb.Append(note).Append('\n');
+  sb.Append("Performance: ").Append(msMean.ToString("0.00")).Append(" ms per run, peak ").Append(msPeak.ToString("0.00"))
+    .Append(" ms, ").Append(workPeak.ToString("0")).Append("% of the limit\n");
   var s = sb.ToString();
   Echo(s);
   foreach (var l in lcds) l.WriteText(s);
